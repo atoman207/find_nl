@@ -1,0 +1,11 @@
+{
+  "name": "nl-find-company",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "import": "npm --prefix web run import",
+    "build": "npm --prefix web run build",
+    "start": "npm --prefix web start",
+    "lint": "npm --prefix web run lint"
+  }
+}
