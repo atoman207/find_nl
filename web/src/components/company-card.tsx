@@ -8,7 +8,7 @@ export function CompanyCard({ company }: { company: Company }) {
   const site = hostname(company.website_url);
 
   return (
-    <article className="flex h-full flex-col gap-4 bg-white p-4">
+    <article className="panel flex h-full flex-col gap-4 p-4">
       <div className="flex items-start gap-3">
         <CompanyLogo name={company.name} logoUrl={company.logo_url} website={company.website_url} />
         <div className="min-w-0">

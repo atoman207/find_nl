@@ -24,14 +24,14 @@ export function CompanyLogo({
 
   if (!src) {
     return (
-      <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-lg font-semibold text-accent">
+      <span className="logo-frame bg-accent-soft text-lg font-semibold text-accent">
         {initial}
       </span>
     );
   }
 
   return (
-    <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden bg-white">
+    <span className="logo-frame">
       {/* Company logos come from Wikidata or the site's public icon. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img

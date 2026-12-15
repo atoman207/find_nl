@@ -22,12 +22,10 @@ function Chip({
     <Link
       href={href}
       aria-current={selected ? "true" : undefined}
-      className={`px-3 py-2 text-left transition-colors ${
-        selected ? "bg-accent text-white" : "bg-white"
-      }`}
+      className="chip text-left"
     >
       <span className="block text-sm font-semibold">{title}</span>
-      <span className={`block text-xs ${selected ? "text-white/80" : "text-muted"}`}>{detail}</span>
+      <span className="chip-detail block text-xs">{detail}</span>
     </Link>
   );
 }
@@ -67,28 +65,18 @@ export default async function Home({
     const selectedIndustry = industries.find((row) => row.cbs_key === query.industry);
 
     return (
-      <main className="m-0 flex min-h-screen w-full max-w-none flex-1 flex-col gap-8 bg-white p-0">
-        <header className="flex flex-col gap-3">
-          <p className="text-sm font-semibold uppercase tracking-[0.16em] text-clay">CBS 81589NED · 81578NED</p>
-          <h1 className="max-w-3xl text-4xl font-semibold tracking-tight">Netherlands companies</h1>
-          <p className="max-w-3xl text-base leading-7 text-muted">
-            CBS counts every Dutch business by industry and every establishment by region. The cards below are public
-            organization profiles: name, logo, website, published email address, and social links, sorted into those
-            same regions and industries.
-          </p>
-        </header>
-
+      <main className="page-shell">
         <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            ["Businesses", formatCount(totalBusinesses?.company_count ?? null), totalBusinesses?.period_label || "CBS"],
-            ["Establishments", formatCount(netherlands?.establishment_count ?? null), netherlands?.period_label || "CBS"],
-            ["Public profiles", formatCount(counts.total), "Name, site, and contact fields"],
-            ["Categories", `${provinces.length} provinces · ${sections.length} industries`, "Filter and sort below"],
+            ["Businesses", formatCount(totalBusinesses?.company_count ?? null), totalBusinesses?.period_label],
+            ["Establishments", formatCount(netherlands?.establishment_count ?? null), netherlands?.period_label],
+            ["Profiles", formatCount(counts.total), undefined],
+            ["Categories", `${provinces.length} provinces`, `${sections.length} industries`],
           ].map(([label, value, note]) => (
-            <article key={label} className="bg-white px-4 py-3">
+            <article key={label} className="stat">
               <p className="text-xs uppercase tracking-wide text-muted">{label}</p>
               <p className="mt-1 text-2xl font-semibold tracking-tight">{value}</p>
-              <p className="text-sm text-muted">{note}</p>
+              {note ? <p className="text-sm text-muted">{note}</p> : null}
             </article>
           ))}
         </section>
@@ -182,7 +170,7 @@ export default async function Home({
                 name="q"
                 defaultValue={query.q}
                 placeholder="Search by company name"
-                className="h-10 bg-white px-3 text-sm"
+                className="field"
               />
               {query.region ? <input type="hidden" name="region" value={query.region} /> : null}
               {query.industry ? <input type="hidden" name="industry" value={query.industry} /> : null}
@@ -193,26 +181,26 @@ export default async function Home({
                 id="sort"
                 name="sort"
                 defaultValue={query.sort}
-                className="h-10 bg-white px-3 text-sm"
+                className="field"
               >
                 <option value="name">Name</option>
                 <option value="industry">Industry</option>
                 <option value="region">Region</option>
               </select>
-              <button type="submit" className="h-10 rounded-xl bg-accent px-4 text-sm font-semibold text-white">
+              <button type="submit" className="btn">
                 Apply
               </button>
             </form>
           </div>
 
           {listing.companies.length > 0 ? (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {listing.companies.map((company) => (
                 <CompanyCard key={company.id} company={company} />
               ))}
             </div>
           ) : (
-            <p className="bg-white px-4 py-8 text-center text-muted">
+            <p className="panel px-4 py-8 text-center text-muted">
               No public profiles match this search or category.
             </p>
           )}
@@ -221,7 +209,7 @@ export default async function Home({
             {listing.page > 1 ? (
               <Link
                 href={directoryHref({ ...query, page: listing.page - 1 })}
-                className="bg-white px-3 py-2 font-medium"
+                className="pager text-sm"
               >
                 Previous
               </Link>
@@ -234,7 +222,7 @@ export default async function Home({
             {listing.page < pageCount ? (
               <Link
                 href={directoryHref({ ...query, page: listing.page + 1 })}
-                className="bg-white px-3 py-2 font-medium"
+                className="pager text-sm"
               >
                 Next
               </Link>
@@ -245,60 +233,39 @@ export default async function Home({
         </section>
 
         <section className="flex flex-col gap-3">
-          <div>
-            <h2 className="text-xl font-semibold">Every industry branch</h2>
-            <p className="text-sm text-muted">
-              {formatCount(branches.length)} SBI 2008 branches from CBS table 81589NED. Counts are rounded to multiples
-              of five.
-            </p>
-          </div>
-          <div className="max-h-[32rem] overflow-auto bg-white">
-            <table className="w-full min-w-[40rem] text-left text-sm">
-              <thead className="sticky top-0 bg-white text-xs uppercase tracking-wide text-muted">
+          <h2 className="text-xl font-semibold">Industry branches</h2>
+          <div className="data-table">
+            <table className="w-full min-w-[40rem] text-sm">
+              <thead>
                 <tr>
-                  <th className="px-3 py-2 font-medium">SBI</th>
-                  <th className="px-3 py-2 font-medium">Industry</th>
-                  <th className="px-3 py-2 font-medium">Businesses</th>
-                  <th className="px-3 py-2 font-medium">Sole traders and partnerships</th>
-                  <th className="px-3 py-2 font-medium">Legal entities</th>
+                  <th>SBI</th>
+                  <th>Industry</th>
+                  <th>Businesses</th>
+                  <th>Sole traders and partnerships</th>
+                  <th>Legal entities</th>
                 </tr>
               </thead>
               <tbody>
                 {branches.map((industry) => (
                   <tr key={industry.cbs_key}>
-                    <td className="px-3 py-2 font-mono text-xs">{industry.sbi_code || "–"}</td>
-                    <td className="px-3 py-2">{industry.title}</td>
-                    <td className="px-3 py-2">{formatCount(industry.company_count)}</td>
-                    <td className="px-3 py-2">{formatCount(industry.natural_persons)}</td>
-                    <td className="px-3 py-2">{formatCount(industry.legal_persons)}</td>
+                    <td className="font-mono text-xs">{industry.sbi_code || "–"}</td>
+                    <td>{industry.title}</td>
+                    <td>{formatCount(industry.company_count)}</td>
+                    <td>{formatCount(industry.natural_persons)}</td>
+                    <td>{formatCount(industry.legal_persons)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </section>
-
-        <footer className="bg-white text-sm leading-6 text-muted">
-          Population:{" "}
-          <a className="text-accent hover:underline" href="https://www.cbs.nl/nl-nl/cijfers/detail/81589NED">
-            CBS 81589NED
-          </a>
-          . Establishments by region:{" "}
-          <a className="text-accent hover:underline" href="https://www.cbs.nl/nl-nl/cijfers/detail/81578NED">
-            CBS 81578NED
-          </a>
-          . Profile fields come from public Wikidata statements. CBS figures for 2026 are provisional.
-        </footer>
       </main>
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "The database could not be read.";
     return (
-      <main className="m-0 flex min-h-screen w-full max-w-none flex-1 flex-col gap-4 bg-white p-0">
-        <h1 className="text-3xl font-semibold">Netherlands companies</h1>
-        <p className="bg-white px-4 py-3 text-sm leading-6">
-          The directory could not retrieve companies from Supabase. {message}
-        </p>
+      <main className="page-shell">
+        <p className="panel px-4 py-3 text-sm leading-6">{message}</p>
       </main>
     );
   }
