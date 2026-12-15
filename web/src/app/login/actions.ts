@@ -2,6 +2,7 @@
 
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { recordActivity } from "@/lib/activity";
 import { credentialsMatch, SESSION_COOKIE, sessionToken } from "@/lib/auth";
 
 export type LoginState = { error: string };
@@ -22,10 +23,12 @@ export async function login(_state: LoginState, formData: FormData): Promise<Log
     secure: process.env.NODE_ENV === "production",
     maxAge: 60 * 60 * 24 * 14,
   });
+  await recordActivity("Signed in");
   redirect("/");
 }
 
 export async function logout() {
+  await recordActivity("Signed out");
   const jar = await cookies();
   jar.delete(SESSION_COOKIE);
   redirect("/login");

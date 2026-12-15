@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
-import { logout } from "@/app/login/actions";
-import { SESSION_COOKIE, sessionMatches } from "@/lib/auth";
+import { UserMenu } from "@/components/user-menu";
+import { USER_NAME, SESSION_COOKIE, sessionMatches } from "@/lib/auth";
 
 export async function SiteHeader() {
   const loggedIn = sessionMatches((await cookies()).get(SESSION_COOKIE)?.value);
@@ -10,21 +10,10 @@ export async function SiteHeader() {
     <header className="site-header">
       <div className="site-bar">
         <Link href="/" className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            NL
-          </span>
+          <img src="/logo.svg" alt="" width={32} height={32} className="brand-logo" />
           Netherlands companies
         </Link>
-        {loggedIn ? (
-          <div className="header-actions">
-            <span className="user-email">legendary@gmail.com</span>
-            <form action={logout}>
-              <button type="submit" className="btn-ghost">
-                Sign out
-              </button>
-            </form>
-          </div>
-        ) : null}
+        {loggedIn ? <UserMenu name={USER_NAME} /> : null}
       </div>
     </header>
   );

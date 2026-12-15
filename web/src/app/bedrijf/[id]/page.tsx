@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CompanyLogo } from "@/components/company-logo";
+import { trackActivity } from "@/lib/activity";
 import { getCompany } from "@/lib/data";
-import { directoryHref, hostname, socialLinks } from "@/lib/format";
+import { directoryHref, hostname, pageLabel, socialLinks } from "@/lib/format";
 
 export async function generateMetadata({
   params,
@@ -17,6 +18,7 @@ export async function generateMetadata({
 export default async function CompanyPage({ params }: { params: Promise<{ id: string }> }) {
   const company = await getCompany((await params).id);
   if (!company) notFound();
+  trackActivity("Viewed a company", company.name);
   const links = socialLinks(company);
   const site = hostname(company.website_url);
 
@@ -43,6 +45,30 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
             {company.website_url ? (
               <a href={company.website_url} target="_blank" rel="noreferrer" className="font-medium text-accent">
                 {site}
+              </a>
+            ) : (
+              "Not published"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-muted">Contact page</dt>
+          <dd className="mt-1">
+            {company.contact_url ? (
+              <a href={company.contact_url} target="_blank" rel="noreferrer" className="font-medium text-accent">
+                {pageLabel(company.contact_url)}
+              </a>
+            ) : (
+              "Not published"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-muted">Recruitment page</dt>
+          <dd className="mt-1">
+            {company.recruitment_url ? (
+              <a href={company.recruitment_url} target="_blank" rel="noreferrer" className="font-medium text-accent">
+                {pageLabel(company.recruitment_url)}
               </a>
             ) : (
               "Not published"

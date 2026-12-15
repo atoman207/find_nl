@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-const EMAIL = "legendary@gmail.com";
+export const USER_NAME = "legendary";
+export const USER_EMAIL = "legendary@gmail.com";
+const EMAIL = USER_EMAIL;
 const PASSWORD = "password123";
 const SECRET = "nl-find-company-session-v1";
 

@@ -106,28 +106,143 @@ body {
   letter-spacing: -0.02em;
 }
 
-.brand-mark {
-  display: inline-flex;
+.brand-logo {
+  display: block;
   height: 2rem;
   width: 2rem;
+}
+
+.user-menu {
+  position: relative;
+}
+
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 2.4rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: white;
+  padding: 0.2rem 0.8rem 0.2rem 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.user-trigger:hover,
+.user-trigger[aria-expanded="true"] {
+  border-color: #b7d7cc;
+  background: var(--accent-soft);
+}
+
+.user-avatar {
+  display: inline-flex;
+  height: 1.85rem;
+  width: 1.85rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.6rem;
+  border-radius: 999px;
   background: var(--accent);
   color: white;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   font-weight: 700;
 }
 
-.header-actions {
+.user-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.4rem);
+  z-index: 30;
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  min-width: 11rem;
+  flex-direction: column;
+  gap: 0.15rem;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  background: white;
+  padding: 0.35rem;
+  box-shadow: 0 12px 32px rgb(23 23 23 / 10%);
 }
 
-.user-email {
-  color: var(--muted);
+.user-popover a,
+.user-popover button {
+  border: 0;
+  border-radius: 0.6rem;
+  background: transparent;
+  padding: 0.55rem 0.7rem;
+  text-align: left;
   font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.user-popover a:hover,
+.user-popover button:hover {
+  background: var(--accent-soft);
+}
+
+.account-shell {
+  max-width: 46rem;
+}
+
+.account-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.15rem 1.25rem;
+}
+
+.account-card h1 {
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.account-name {
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.account-logo {
+  height: 3rem;
+  width: 3rem;
+}
+
+.account-card form {
+  margin-left: auto;
+}
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: white;
+}
+
+.activity-list li {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 1rem;
+  padding: 0.85rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.activity-list li:first-child {
+  border-top: 0;
+}
+
+.activity-list time {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 640px) {
+  .activity-list li {
+    grid-template-columns: 1fr;
+    gap: 0.2rem;
+  }
 }
 
 .footer-links {
@@ -280,6 +395,41 @@ body {
   border-radius: 1rem;
 }
 
+.view-toggle {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: white;
+}
+
+.view-toggle a {
+  padding: 0.5rem 0.85rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.view-toggle a[aria-current="true"] {
+  background: var(--accent);
+  color: white;
+}
+
+.list-table,
+.data-table {
+  border: 1px solid var(--line);
+  background: white;
+}
+
+.list-table {
+  overflow: auto;
+  border-radius: 1rem;
+}
+
+.list-table th {
+  position: static;
+}
+
+.list-table th,
 .data-table th {
   position: sticky;
   top: 0;
@@ -293,6 +443,7 @@ body {
   padding: 0.7rem 0.85rem;
 }
 
+.list-table td,
 .data-table td {
   padding: 0.65rem 0.85rem;
   border-top: 1px solid var(--line);

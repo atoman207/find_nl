@@ -48,6 +48,23 @@ export function CompanyCard({ company }: { company: Company }) {
             )}
           </dd>
         </div>
+        {company.contact_url || company.recruitment_url ? (
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted">Pages</dt>
+            <dd className="flex flex-wrap gap-x-3 gap-y-1">
+              {company.contact_url ? (
+                <a href={company.contact_url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+                  Contact
+                </a>
+              ) : null}
+              {company.recruitment_url ? (
+                <a href={company.recruitment_url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+                  Recruitment
+                </a>
+              ) : null}
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt className="text-xs uppercase tracking-wide text-muted">Social</dt>
           <dd className="flex flex-wrap gap-x-3 gap-y-1">

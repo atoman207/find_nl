@@ -50,6 +50,8 @@ export type Company = {
   social_facebook: string | null;
   social_instagram: string | null;
   social_youtube: string | null;
+  contact_url: string | null;
+  recruitment_url: string | null;
   source: string;
   source_url: string | null;
 };
@@ -59,6 +61,9 @@ export type CompanyQuery = {
   region: string;
   industry: string;
   sort: "name" | "industry" | "region";
+  view: "card" | "list";
+  branch: number;
+  searched: boolean;
   page: number;
   pageSize: number;
   all: boolean;
