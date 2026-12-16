@@ -1,15 +1,20 @@
 import { getPool } from "@/lib/db";
-import type { Company, CompanyQuery, Industry, ProfileCounts, Reach, Region } from "@/lib/types";
+import type { SendRecordStatus, SendSummary } from "@/lib/messages";
+import type { Company, CompanyQuery, Industry, Reach, Region } from "@/lib/types";
 
 const COMPANY_COLUMNS = `id, external_id, name, logo_url, website_url, email, phone, street_address, postcode, city,
-  region_key, region_name, region_inferred, industry_key, industry_title, industry_label, industry_inferred, category,
-  social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source, source_url`;
+  region_key, region_name, region_inferred, industry_key, industry_title, industry_label, industry_inferred, category, sector,
+  hero_image_url, social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source,
+  source_url`;
 
 /** Filter value for companies whose region or industry could not be matched. */
 export const UNMATCHED = "none";
 
 /** "Select all results" stops here: larger selections should be narrowed with the filters first. */
 export const MAX_SELECT_ALL = 5000;
+
+/** Statuses that count as "this company has received a message". Mirrors DELIVERED in messages.ts. */
+const DELIVERED_STATUSES = "('sent', 'unconfirmed', 'manual')";
 
 /** CBS landsdelen, by the provinces they contain. */
 const LANDSDEEL_PROVINCES: Record<string, string[]> = {
@@ -21,7 +26,7 @@ const LANDSDEEL_PROVINCES: Record<string, string[]> = {
 
 const DELIVERED_SQL = `exists (
   select 1 from message_sends m
-  where m.company_external_id = companies.external_id and m.status in ('sent', 'unconfirmed', 'manual')
+  where m.company_external_id = companies.external_id and m.status in ${DELIVERED_STATUSES}
 )`;
 
 /** SQL for each reach filter. Fixed strings only: the value is matched against this list, never interpolated. */
@@ -61,83 +66,141 @@ function regionKeys(region: string) {
   return LANDSDEEL_PROVINCES[region] ?? [region];
 }
 
-type FilterInput = Pick<CompanyQuery, "q" | "region" | "industry" | "category" | "city" | "reach">;
-
-function companyFilters(query: FilterInput) {
-  const keys = query.region === UNMATCHED ? null : regionKeys(query.region);
-  const reach = query.reach ? REACH_SQL[query.reach] : null;
-  return {
-    text: `($1::text = '' or name ilike $2 escape '\\' or site_description ilike $2 escape '\\')
-      and ($3::boolean is not true or region_key is null)
-      and ($4::text[] is null or region_key = any($4::text[]))
-      and ($5::text = '' or ($5 = '${UNMATCHED}' and industry_key is null) or industry_key = $5)
-      and ($6::text = '' or category = $6)
-      and ($7::text = '' or lower(city) = lower($7))
-      ${reach ? `and ${reach}` : ""}`,
-    values: [
-      query.q,
-      query.q ? likePattern(query.q) : "",
-      query.region === UNMATCHED,
-      keys,
-      query.industry,
-      query.category,
-      query.city,
-    ] as unknown[],
-  };
-}
-
-export async function getSearchCoverage() {
-  const { rows } = await getPool().query<{
-    total: number;
-    websites: number;
-    checked: number;
-    contacts: number;
-    forms: number;
-    captcha: number;
-    careers: number;
-  }>(
-    `select count(*)::int as total,
-            count(*) filter (where website_url is not null and website_url <> '')::int as websites,
-            count(*) filter (where pages_checked_at is not null)::int as checked,
-            count(*) filter (where contact_url is not null)::int as contacts,
-            count(*) filter (where contact_form = 'form')::int as forms,
-            count(*) filter (where contact_form = 'captcha')::int as captcha,
-            count(*) filter (where recruitment_url is not null)::int as careers
-     from companies`,
-  );
-  return rows[0];
-}
+type FilterInput = Pick<CompanyQuery, "q" | "region" | "industry" | "category" | "sector" | "city" | "reach" | "unsent">;
+type Facet = "region" | "industry" | "sector" | "category" | "city";
 
 /**
- * Live company counts for the region and industry chips, under the same name, category, city and reach filters
- * as the listing, so that the count on a chip equals the total shown after selecting it.
+ * SQL conditions for the filters, one per facet, sharing one parameter list. "true" where a filter is not set.
+ * `common` holds the filters that every count follows (keyword, reach). "Not contacted yet" is kept apart, in `unsent`.
  */
-export async function getProfileCounts(query: Omit<FilterInput, "region" | "industry">) {
-  const filters = companyFilters({ ...query, region: "", industry: "" });
-  const { rows } = await getPool().query<{ region_key: string | null; industry_key: string | null; total: number }>(
-    `select region_key, industry_key, count(*)::int as total
-     from companies
-     where ${filters.text}
-     group by region_key, industry_key`,
-    filters.values,
+function filterParts(query: FilterInput) {
+  const values: unknown[] = [];
+  const param = (value: unknown, cast = "text") => {
+    values.push(value);
+    return `$${values.length}::${cast}`;
+  };
+  const common: string[] = [];
+  if (query.q) {
+    const pattern = param(likePattern(query.q));
+    common.push(`(name ilike ${pattern} escape '\\' or site_description ilike ${pattern} escape '\\')`);
+  }
+  if (query.reach) common.push(REACH_SQL[query.reach]);
+
+  const keys = query.region === UNMATCHED ? null : regionKeys(query.region);
+  const parts: Record<Facet, string> = {
+    region: query.region === UNMATCHED ? "region_key is null" : keys ? `region_key = any(${param(keys, "text[]")})` : "true",
+    industry:
+      query.industry === UNMATCHED ? "industry_key is null" : query.industry ? `industry_key = ${param(query.industry)}` : "true",
+    sector: query.sector ? `sector = ${param(query.sector)}` : "true",
+    category: query.category ? `category = ${param(query.category)}` : "true",
+    city: query.city ? `lower(city) = lower(${param(query.city)})` : "true",
+  };
+  return { values, common: common.length ? common.join(" and ") : "true", parts, unsent: query.unsent };
+}
+
+/** The WHERE clause for the filters, leaving out the given facets. */
+function companyFilters(query: FilterInput, exclude: Facet[] = []) {
+  const { values, common, parts, unsent } = filterParts(query);
+  const conditions = [common, ...Object.entries(parts).filter(([facet]) => !exclude.includes(facet as Facet)).map(([, sql]) => sql)];
+  if (unsent) conditions.push(`not ${DELIVERED_SQL}`);
+  return { text: conditions.filter((sql) => sql !== "true").join(" and ") || "true", values };
+}
+
+export type DirectoryFacets = {
+  coverage: { total: number; websites: number; checked: number; contacts: number; forms: number; captcha: number; careers: number };
+  /** Companies in a region (province, landsdeel, NL01 or "none") and industry ("" for all, or "none"), under the other filters. */
+  count: (region: string, industry: string) => number;
+  /** Companies per sector, under every filter except sector and category. */
+  sectors: Map<string, number>;
+  /** Most common categories under every filter except category. */
+  categories: { category: string; total: number }[];
+  /** Cities with the most companies under every filter except city. */
+  cities: { city: string; total: number }[];
+  /** Companies matching every filter (except "not contacted yet") that did / did not receive a message. */
+  contacted: number;
+  notContacted: number;
+};
+
+/**
+ * Every count the directory shows, in one statement (one round trip): the totals, and for each facet the number of
+ * companies under all the other filters. Selecting a chip therefore shows exactly the number printed on it.
+ */
+export async function getDirectoryFacets(query: FilterInput, limits = { categories: 150, cities: 400 }): Promise<DirectoryFacets> {
+  const { values, common, parts } = filterParts(query);
+  const unsentMatch = query.unsent ? "not delivered" : "true";
+  const { rows } = await getPool().query<{ kind: string; a: string | null; b: string | null; n: number }>(
+    `with delivered_ids as (
+       select distinct company_external_id from message_sends where status in ${DELIVERED_STATUSES}
+     ),
+     -- Not materialized: each count below reads the compact covering index directly, which is faster than a temp copy.
+     base as not materialized (
+       select region_key, industry_key, sector, category, city,
+              (${parts.region}) as m_region, (${parts.industry}) as m_industry, (${parts.sector}) as m_sector,
+              (${parts.category}) as m_category, (${parts.city}) as m_city,
+              external_id in (select company_external_id from delivered_ids) as delivered
+       from companies
+       where ${common}
+     )
+     select 'pair' as kind, region_key as a, industry_key as b, count(*)::int as n
+       from base where m_sector and m_category and m_city and ${unsentMatch} group by region_key, industry_key
+     union all
+     select 'sector', sector, null, count(*)::int
+       from base where m_region and m_industry and m_city and ${unsentMatch} group by sector
+     union all
+     (select 'category', category, null, count(*)::int
+       from base where m_region and m_industry and m_sector and m_city and ${unsentMatch} and category is not null
+       group by category order by 4 desc, 2 limit ${Math.max(1, Math.min(2000, limits.categories))})
+     union all
+     (select 'city', min(city), null, count(*)::int
+       from base where m_region and m_industry and m_sector and m_category and ${unsentMatch} and city is not null
+       group by lower(city) order by 4 desc limit ${Math.max(1, Math.min(2000, limits.cities))})
+     union all
+     select 'sent', delivered::text, null, count(*)::int
+       from base where m_region and m_industry and m_sector and m_category and m_city group by delivered
+     union all
+     select 'coverage', key, null, value
+       from (values
+         -- Each total counts one small index (scripts/add-fast-counts.sql), never the whole table.
+         ('total', (select count(*)::int from companies)),
+         ('websites', (select count(*)::int from companies where website_url is not null and website_url <> '')),
+         ('checked', (select count(*)::int from companies where pages_checked_at is not null)),
+         ('contacts', (select count(*)::int from companies where contact_url is not null)),
+         ('forms', (select count(*)::int from companies where contact_form = 'form')),
+         ('captcha', (select count(*)::int from companies where contact_form = 'captcha')),
+         ('careers', (select count(*)::int from companies where recruitment_url is not null))
+       ) as v(key, value)`,
+    values,
   );
-  const total = rows.reduce((sum, row) => sum + row.total, 0);
+
+  const pairs = rows.filter((row) => row.kind === "pair");
+  const coverage = Object.fromEntries(
+    rows.filter((row) => row.kind === "coverage").map((row) => [row.a, row.n]),
+  ) as DirectoryFacets["coverage"];
   const count = (region: string, industry: string): number => {
     const provinces: (string | null)[] | null = region === UNMATCHED ? [null] : regionKeys(region);
     let sum = 0;
-    for (const row of rows) {
-      if (provinces && !provinces.includes(row.region_key)) continue;
-      if (industry === UNMATCHED ? row.industry_key !== null : industry && row.industry_key !== industry) continue;
-      sum += row.total;
+    for (const row of pairs) {
+      if (provinces && !provinces.includes(row.a)) continue;
+      if (industry === UNMATCHED ? row.b !== null : industry && row.b !== industry) continue;
+      sum += row.n;
     }
     return sum;
   };
-  return { total, count } satisfies ProfileCounts;
+  const sent = new Map(rows.filter((row) => row.kind === "sent").map((row) => [row.a, row.n]));
+  return {
+    coverage,
+    count,
+    sectors: new Map(rows.filter((row) => row.kind === "sector" && row.a).map((row) => [row.a!, row.n])),
+    categories: rows.filter((row) => row.kind === "category").map((row) => ({ category: row.a!, total: row.n })),
+    cities: rows.filter((row) => row.kind === "city").map((row) => ({ city: row.a!, total: row.n })),
+    contacted: sent.get("true") ?? 0,
+    notContacted: sent.get("false") ?? 0,
+  };
 }
 
-/** The most common categories within the current region, industry, city and reach filters. */
+/** The most common categories within the current filters (for the categories API). */
 export async function listCategories(query: FilterInput, limit = 120) {
-  const filters = companyFilters({ ...query, category: "" });
+  const filters = companyFilters(query, ["category"]);
   const { rows } = await getPool().query<{ category: string; total: number }>(
     `select category, count(*)::int as total
      from companies
@@ -150,50 +213,85 @@ export async function listCategories(query: FilterInput, limit = 120) {
   return rows;
 }
 
-/** The cities with the most companies within the current region, industry, category and reach filters. */
-export async function listCities(query: FilterInput, limit = 400) {
-  const filters = companyFilters({ ...query, city: "" });
-  const { rows } = await getPool().query<{ city: string; total: number }>(
-    `select min(city) as city, count(*)::int as total
-     from companies
-     where ${filters.text} and city is not null
-     group by lower(city)
-     order by total desc
-     limit ${Math.max(1, Math.min(2000, limit))}`,
-    filters.values,
-  );
-  return rows;
-}
+const SORT_SQL: Record<CompanyQuery["sort"], string> = {
+  name: "name asc, id asc",
+  industry: "industry_title asc nulls last, name asc, id asc",
+  region: "region_name asc nulls last, name asc, id asc",
+  city: "lower(city) asc nulls last, name asc, id asc",
+};
 
-export async function listCompanies(query: CompanyQuery) {
+type SendRow = {
+  sent_by: string | null;
+  sent_at: Date | null;
+  sent_status: SendRecordStatus | null;
+  sent_count: number | null;
+  last_by: string | null;
+  last_at: Date | null;
+  last_status: SendRecordStatus | null;
+};
+
+/**
+ * One page of companies, each with who last sent it a message, in one round trip.
+ * The total is counted only when asked: the directory takes it from getDirectoryFacets instead.
+ */
+export async function listCompanies(query: CompanyQuery, options: { withTotal?: boolean } = {}) {
+  const withTotal = options.withTotal ?? true;
   const filters = companyFilters(query);
-  const from = (query.page - 1) * query.pageSize;
   const n = filters.values.length;
-  const { rows } = await getPool().query<Company & { total_count: number }>(
-    `select ${COMPANY_COLUMNS}, count(*) over()::int as total_count
-     from companies
-     where ${filters.text}
-     order by
-       case when $${n + 1} = 'industry' then industry_title end asc nulls last,
-       case when $${n + 1} = 'region' then region_name end asc nulls last,
-       case when $${n + 1} = 'city' then lower(city) end asc nulls last,
-       name asc, id asc
-     offset $${n + 2} limit $${n + 3}`,
-    [...filters.values, query.sort, from, query.pageSize],
+  const order = SORT_SQL[query.sort] ?? SORT_SQL.name;
+  const pageQuery = getPool().query<Company & SendRow>(
+    `with page as (
+       select ${COMPANY_COLUMNS}, row_number() over (order by ${order}) as ordinal
+       from companies
+       where ${filters.text}
+       order by ${order}
+       offset $${n + 1} limit $${n + 2}
+     )
+     select page.*, d.user_name as sent_by, d.created_at as sent_at, d.status as sent_status, d.total::int as sent_count,
+            l.user_name as last_by, l.created_at as last_at, l.status as last_status
+     from page
+     left join lateral (
+       select x.user_name, x.created_at, x.status, count(*) over () as total
+       from message_sends x
+       where x.company_external_id = page.external_id and x.status in ${DELIVERED_STATUSES}
+       order by x.created_at desc
+       limit 1
+     ) d on true
+     left join lateral (
+       select x.user_name, x.created_at, x.status
+       from message_sends x
+       where x.company_external_id = page.external_id
+       order by x.created_at desc
+       limit 1
+     ) l on true
+     order by page.ordinal`,
+    [...filters.values, (query.page - 1) * query.pageSize, query.pageSize],
   );
-  if (rows.length === 0) {
-    const count = await getPool().query<{ total: number }>(
-      `select count(*)::int as total from companies where ${filters.text}`,
-      filters.values,
-    );
-    return { companies: [] as Company[], total: count.rows[0]?.total ?? 0, page: query.page, pageSize: query.pageSize };
-  }
-  const total = rows[0].total_count;
-  const companies: Company[] = rows.map(({ total_count, ...company }) => {
-    void total_count;
+  const totalQuery = withTotal
+    ? getPool().query<{ total: number }>(`select count(*)::int as total from companies where ${filters.text}`, filters.values)
+    : null;
+  const [{ rows }, totalResult] = await Promise.all([pageQuery, totalQuery]);
+
+  const summaries = new Map<string, SendSummary>();
+  const companies: Company[] = rows.map((row) => {
+    const { sent_by, sent_at, sent_status, sent_count, last_by, last_at, last_status, ...company } = row;
+    delete (company as { ordinal?: unknown }).ordinal;
+    if (last_at && last_status) {
+      summaries.set(company.external_id, {
+        delivered:
+          sent_at && sent_status ? { userName: sent_by ?? "", at: sent_at, status: sent_status, count: sent_count ?? 1 } : null,
+        last: { userName: last_by ?? "", at: last_at, status: last_status },
+      });
+    }
     return company;
   });
-  return { companies, total, page: query.page, pageSize: query.pageSize };
+  return {
+    companies,
+    summaries,
+    total: totalResult?.rows[0]?.total ?? null,
+    page: query.page,
+    pageSize: query.pageSize,
+  };
 }
 
 export type SelectableCompany = Pick<Company, "id" | "name" | "contact_url" | "website_url" | "email" | "contact_form">;
@@ -213,6 +311,30 @@ export async function listAllCompanies(query: CompanyQuery) {
     getPool().query<{ total: number }>(`select count(*)::int as total from companies where ${filters.text}`, filters.values),
   ]);
   return { companies: rows, total: count.rows[0]?.total ?? rows.length, limit: MAX_SELECT_ALL };
+}
+
+/** Stores a contact page found while sending, so the next send opens it directly. */
+export async function rememberContactPage(id: string, contactUrl: string, contactForm: "form" | "captcha") {
+  if (!/^https?:\/\//i.test(contactUrl)) return;
+  await getPool().query(
+    `update companies
+     set contact_url = $2, contact_form = $3
+     where id = $1 and (contact_url is distinct from $2 or contact_form is distinct from $3)`,
+    [id, contactUrl, contactForm],
+  );
+}
+
+/** Stores the result of looking up a company website's hero image (null: none found). */
+export async function saveHeroImage(id: string, url: string | null) {
+  await getPool().query(`update companies set hero_image_url = $2, hero_checked_at = now() where id = $1`, [id, url]);
+}
+
+export async function getHeroState(id: string) {
+  const { rows } = await getPool().query<{ website_url: string | null; hero_image_url: string | null; hero_checked_at: Date | null }>(
+    `select website_url, hero_image_url, hero_checked_at from companies where id = $1`,
+    [id],
+  );
+  return rows[0] ?? null;
 }
 
 export async function getCompany(id: string) {

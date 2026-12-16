@@ -103,6 +103,42 @@ export async function saveSenderProfile(userId: string, sender: SenderDetails) {
   );
 }
 
+export type Delivery = { userName: string; at: Date; status: SendRecordStatus };
+
+/** The latest message a company received (sent, submitted or sent by hand), if any. Such a company is not sent another. */
+export async function getDelivery(externalId: string): Promise<Delivery | null> {
+  const { rows } = await getPool().query<{ user_name: string; created_at: Date; status: SendRecordStatus }>(
+    `select user_name, created_at, status
+     from message_sends
+     where company_external_id = $1 and status = any($2)
+     order by created_at desc
+     limit 1`,
+    [externalId, DELIVERED],
+  );
+  return rows[0] ? { userName: rows[0].user_name, at: rows[0].created_at, status: rows[0].status } : null;
+}
+
+// Companies being sent to right now on this server, so two users (or two tabs) cannot send to one company at once.
+const sending = new Set<string>();
+
+/** Reserves a company for one send. Returns a release function, or null when a send to it is already running. */
+export function claimSend(externalId: string) {
+  if (sending.has(externalId)) return null;
+  sending.add(externalId);
+  return () => {
+    sending.delete(externalId);
+  };
+}
+
+/** The error answered when a company already received a message. */
+export function alreadySentError(delivery: Delivery) {
+  const when = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" }).format(delivery.at);
+  return {
+    error: `Already contacted by ${delivery.userName} on ${when}. Messages are not sent twice.`,
+    alreadySent: { userName: delivery.userName, at: delivery.at, status: delivery.status },
+  };
+}
+
 export async function recordSend(input: {
   batchId: string;
   company: { external_id: string; name: string };

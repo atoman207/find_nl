@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { templateProblems } from "@/lib/message-template";
 import type { SenderDetails } from "@/lib/contact-form";
+import { formatCount } from "@/lib/format";
 import { STATUS_LABEL, STATUS_TONE, dateTimeFormat, personalise, type AnyStatus } from "@/lib/send-status";
 
 /* ------------------------------------------------------------------ state */
@@ -18,12 +19,24 @@ export type OutboxCompany = {
   contactUrl: string | null;
   websiteUrl: string | null;
   email: string | null;
+  /** Result of the last website check (form, captcha, none, no_page, unreachable), if known. */
+  contactForm?: string | null;
+};
+
+/** Companies the last website check found cannot be messaged automatically, and why. */
+const SET_ASIDE_REASON: Record<string, string> = {
+  captcha: "The contact form has a CAPTCHA or anti-spam question.",
+  none: "The contact page has no form the system can fill in.",
+  no_page: "No contact page was found on the website.",
+  unreachable: "The website could not be loaded at the last check.",
 };
 
 type OutboxState = {
   selected: Map<string, OutboxCompany>;
   toggle: (company: OutboxCompany, on?: boolean) => void;
   setMany: (companies: OutboxCompany[], on: boolean) => void;
+  /** Replaces the whole selection. Used by "select all on this page" so the count matches that page. */
+  replace: (companies: OutboxCompany[]) => void;
   clear: () => void;
   template: SenderDetails;
   setTemplate: (template: SenderDetails) => void;
@@ -69,8 +82,28 @@ function subscribeSelection(listener: () => void) {
   };
 }
 
+/** False during server render and hydration, then true. Keeps the saved selection from changing the first paint. */
+function useClient() {
+  return useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+}
+
+function uniqueCompanies(companies: OutboxCompany[]) {
+  return [...new Map(companies.filter((company) => company.id).map((company) => [company.id, company])).values()];
+}
+
+export function clearOutboxSelection() {
+  setSelected(() => new Map());
+}
+
 export function OutboxProvider({ template: initialTemplate, children }: { template: SenderDetails; children: ReactNode }) {
-  const selected = useSyncExternalStore(subscribeSelection, readSelection, () => EMPTY_SELECTION);
+  const stored = useSyncExternalStore(subscribeSelection, readSelection, () => EMPTY_SELECTION);
+  // The saved selection lives in this tab only. Reading it during hydration would not match the server HTML,
+  // and React then paints the company list a second time.
+  const selected = useClient() ? stored : EMPTY_SELECTION;
   const [template, setTemplate] = useState(initialTemplate);
   const [sending, setSending] = useState<OutboxCompany[] | null>(null);
 
@@ -85,22 +118,25 @@ export function OutboxProvider({ template: initialTemplate, children }: { templa
   const setMany = useCallback((companies: OutboxCompany[], on: boolean) => {
     setSelected((current) => {
       const next = new Map(current);
-      for (const company of companies) {
+      for (const company of uniqueCompanies(companies)) {
         if (on) next.set(company.id, company);
         else next.delete(company.id);
       }
       return next;
     });
   }, []);
+  const replace = useCallback((companies: OutboxCompany[]) => {
+    setSelected(() => new Map(uniqueCompanies(companies).map((company) => [company.id, company])));
+  }, []);
   const clear = useCallback(() => setSelected(() => new Map()), []);
   const openSend = useCallback(
-    (companies?: OutboxCompany[]) => setSending(companies ?? [...selected.values()]),
+    (companies?: OutboxCompany[]) => setSending(uniqueCompanies(companies ?? [...selected.values()])),
     [selected],
   );
 
   const value = useMemo(
-    () => ({ selected, toggle, setMany, clear, template, setTemplate, openSend }),
-    [selected, toggle, setMany, clear, template, openSend],
+    () => ({ selected, toggle, setMany, replace, clear, template, setTemplate, openSend }),
+    [selected, toggle, setMany, replace, clear, template, openSend],
   );
 
   return (
@@ -143,12 +179,13 @@ export function SelectionBar({
   /** /api/companies URL that returns every company matching the current filters. */
   allHref: string;
 }) {
-  const { selected, setMany, clear, openSend } = useOutbox();
+  const { selected, setMany, replace, clear, openSend } = useOutbox();
   const [loadingAll, setLoadingAll] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const onPage = pageCompanies.filter((company) => selected.has(company.id)).length;
-  const pageAll = pageCompanies.length > 0 && onPage === pageCompanies.length;
+  const pageList = uniqueCompanies(pageCompanies);
+  const onPage = pageList.filter((company) => selected.has(company.id)).length;
+  const pageAll = pageList.length > 0 && onPage === pageList.length;
 
   async function selectAllResults() {
     setLoadingAll(true);
@@ -157,7 +194,14 @@ export function SelectionBar({
     try {
       const response = await fetch(allHref);
       const data = (await response.json()) as {
-        companies?: { id: string; name: string; contact_url: string | null; website_url: string | null; email: string | null }[];
+        companies?: {
+          id: string;
+          name: string;
+          contact_url: string | null;
+          website_url: string | null;
+          email: string | null;
+          contact_form: string | null;
+        }[];
         total?: number;
         limit?: number;
         error?: string;
@@ -170,12 +214,13 @@ export function SelectionBar({
           contactUrl: row.contact_url,
           websiteUrl: row.website_url,
           email: row.email,
+          contactForm: row.contact_form,
         })),
         true,
       );
       if (data.total && data.total > data.companies.length) {
         setNotice(
-          `Selected the first ${data.companies.length.toLocaleString("nl-NL")} of ${data.total.toLocaleString("nl-NL")}. ` +
+          `Selected the first ${formatCount(data.companies.length)} of ${formatCount(data.total)}. ` +
             "Narrow the search by region, industry, category or city to select the rest.",
         );
       }
@@ -195,21 +240,21 @@ export function SelectionBar({
           ref={(input) => {
             if (input) input.indeterminate = onPage > 0 && !pageAll;
           }}
-          onChange={(event) => setMany(pageCompanies, event.target.checked)}
+          onChange={(event) => (event.target.checked ? replace(pageList) : setMany(pageList, false))}
         />
-        <span>Select all on this page ({pageCompanies.length})</span>
+        <span>Select all on this page ({pageList.length})</span>
       </label>
-      {total > pageCompanies.length ? (
+      {total > pageList.length ? (
         <button type="button" className="link-button" onClick={selectAllResults} disabled={loadingAll}>
           {loadingAll
             ? "Selecting…"
             : total > MAX_SELECT_ALL
-              ? `Select first ${MAX_SELECT_ALL.toLocaleString("nl-NL")} of ${total.toLocaleString("nl-NL")} results`
-              : `Select all ${total.toLocaleString("nl-NL")} results`}
+              ? `Select first ${formatCount(MAX_SELECT_ALL)} of ${formatCount(total)} results`
+              : `Select all ${formatCount(total)} results`}
         </button>
       ) : null}
       <span className="selection-count">
-        {selected.size > 0 ? `${selected.size.toLocaleString("nl-NL")} selected` : "Nothing selected"}
+        {selected.size > 0 ? `${formatCount(selected.size)} selected` : "Nothing selected"}
       </span>
       {selected.size > 0 ? (
         <button type="button" className="link-button" onClick={clear}>
@@ -219,7 +264,7 @@ export function SelectionBar({
       {error ? <span className="form-error">{error}</span> : null}
       {notice ? <span className="text-sm text-muted">{notice}</span> : null}
       <button type="button" className="btn ml-auto" disabled={selected.size === 0} onClick={() => openSend()}>
-        Send message{selected.size > 0 ? ` (${selected.size.toLocaleString("nl-NL")})` : ""}
+        Send message{selected.size > 0 ? ` (${formatCount(selected.size)})` : ""}
       </button>
     </div>
   );
@@ -244,6 +289,8 @@ type Result = {
   sendId?: string;
   formUrl?: string | null;
   at?: string;
+  /** Not sent automatically because the website check says it would fail: send by hand. */
+  setAside?: string;
 };
 
 const CONCURRENCY = 3;
@@ -264,12 +311,13 @@ function SendDialog({
   const router = useRouter();
   const [phase, setPhase] = useState<"confirm" | "sending" | "done">("confirm");
   const [contacted, setContacted] = useState<Record<string, { userName: string; at: string; count: number }> | null>(null);
-  const [skipContacted, setSkipContacted] = useState(true);
+  const [skipUnsendable, setSkipUnsendable] = useState(true);
   const [results, setResults] = useState<Record<string, Result>>({});
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [copied, setCopied] = useState("");
   const batchId = useRef(newBatchId());
   const stopped = useRef(false);
+  const running = useRef(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const problems = templateProblems(template);
 
@@ -291,11 +339,18 @@ function SendDialog({
     };
   }, [companies]);
 
+  // Companies that already received a message are always left out: a company is never messaged twice.
   const recipients = useMemo(
-    () => (skipContacted && contacted ? companies.filter((company) => !contacted[company.id]) : companies),
-    [companies, contacted, skipContacted],
+    () => (contacted ? companies.filter((company) => !contacted[company.id]) : companies),
+    [companies, contacted],
   );
   const alreadyContacted = contacted ? companies.filter((company) => contacted[company.id]) : [];
+  const unsendable = recipients.filter((company) => company.contactForm && SET_ASIDE_REASON[company.contactForm]);
+  const automatic = skipUnsendable ? recipients.filter((company) => !unsendable.includes(company)) : recipients;
+  const reasonCounts = unsendable.reduce<Record<string, number>>((tally, company) => {
+    tally[company.contactForm!] = (tally[company.contactForm!] ?? 0) + 1;
+    return tally;
+  }, {});
 
   const sendOne = useCallback(async (company: OutboxCompany) => {
     setResults((current) => ({ ...current, [company.id]: { state: "sending" } }));
@@ -327,16 +382,32 @@ function SendDialog({
   }, []);
 
   async function start() {
-    const queue = [...recipients];
+    if (running.current) return;
+    const queue = uniqueCompanies(automatic);
+    const aside = skipUnsendable ? uniqueCompanies(unsendable) : [];
+    if (queue.length === 0 && aside.length === 0) return;
+    running.current = true;
     stopped.current = false;
-    setResults(Object.fromEntries(queue.map((company) => [company.id, { state: "waiting" } as Result])));
-    setPhase("sending");
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-        while (queue.length && !stopped.current) await sendOne(queue.shift()!);
-      }),
+    setResults(
+      Object.fromEntries([
+        ...queue.map((company) => [company.id, { state: "waiting" } as Result]),
+        ...aside.map((company) => [
+          company.id,
+          { state: "done", setAside: SET_ASIDE_REASON[company.contactForm!], detail: SET_ASIDE_REASON[company.contactForm!] } as Result,
+        ]),
+      ]),
     );
-    setPhase("done");
+    setPhase("sending");
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+          while (queue.length && !stopped.current) await sendOne(queue.shift()!);
+        }),
+      );
+    } finally {
+      running.current = false;
+      setPhase("done");
+    }
   }
 
   async function retry(company: OutboxCompany) {
@@ -381,14 +452,14 @@ function SendDialog({
     sent: done.filter((result) => result.status === "sent" || result.status === "manual").length,
     unconfirmed: done.filter((result) => result.status === "unconfirmed").length,
     failed: done.filter((result) => result.status === "failed").length,
+    byHand: done.filter((result) => result.setAside && !result.status).length,
   };
   const total = Object.keys(results).length;
   const sentList = companies.filter((company) => results[company.id]);
-  // Failed rows first once everything is done, so they are easy to act on.
-  const ordered =
-    phase === "done"
-      ? [...sentList].sort((a, b) => Number(results[b.id]?.status === "failed") - Number(results[a.id]?.status === "failed"))
-      : sentList;
+  // Failed rows first once everything is done, then the ones to send by hand, so they are easy to act on.
+  const rank = (result: Result | undefined) =>
+    result?.status === "failed" ? 2 : result?.setAside && !result.status ? 1 : 0;
+  const ordered = phase === "done" ? [...sentList].sort((a, b) => rank(results[b.id]) - rank(results[a.id])) : sentList;
 
   return (
     <dialog
@@ -409,6 +480,12 @@ function SendDialog({
               {done.length} of {total} done · <span className="tone-text-ok">{counts.sent} sent</span> ·{" "}
               <span className="tone-text-warn">{counts.unconfirmed} not confirmed</span> ·{" "}
               <span className="tone-text-bad">{counts.failed} failed</span>
+              {counts.byHand > 0 ? (
+                <>
+                  {" "}
+                  · <span className="tone-text-warn">{counts.byHand} to send by hand</span>
+                </>
+              ) : null}
             </p>
           ) : (
             <p className="text-sm text-muted">
@@ -460,12 +537,10 @@ function SendDialog({
               <p className="text-sm text-muted">Checking which companies were already contacted…</p>
             ) : alreadyContacted.length > 0 ? (
               <div className="notice notice-warn flex flex-col gap-2">
-                <label className="select-box">
-                  <input type="checkbox" checked={skipContacted} onChange={(event) => setSkipContacted(event.target.checked)} />
-                  <span>
-                    Skip {alreadyContacted.length} compan{alreadyContacted.length === 1 ? "y" : "ies"} that already received a message
-                  </span>
-                </label>
+                <p className="text-sm font-semibold">
+                  {alreadyContacted.length} compan{alreadyContacted.length === 1 ? "y has" : "ies have"} already received a message
+                  and will be skipped. Messages are never sent twice.
+                </p>
                 <ul className="text-sm">
                   {alreadyContacted.slice(0, 8).map((company) => (
                     <li key={company.id}>
@@ -476,21 +551,40 @@ function SendDialog({
                 </ul>
               </div>
             ) : null}
-            {recipients.some((company) => !company.contactUrl) ? (
+            {unsendable.length > 0 ? (
+              <div className="notice notice-warn flex flex-col gap-2">
+                <label className="select-box">
+                  <input type="checkbox" checked={skipUnsendable} onChange={(event) => setSkipUnsendable(event.target.checked)} />
+                  <span>
+                    Set aside {unsendable.length} compan{unsendable.length === 1 ? "y" : "ies"} that the website check says cannot be
+                    messaged automatically, and list them to send by hand
+                  </span>
+                </label>
+                <ul className="text-sm">
+                  {Object.entries(reasonCounts).map(([status, count]) => (
+                    <li key={status}>
+                      {count} — {SET_ASIDE_REASON[status]}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {automatic.some((company) => !company.contactUrl) ? (
               <p className="text-sm text-muted">
-                {recipients.filter((company) => !company.contactUrl).length} of these have no known contact page; their homepage
+                {automatic.filter((company) => !company.contactUrl).length} of these have no known contact page; their homepage
                 will be searched for a form.
               </p>
             ) : null}
             <p className="text-sm text-muted">
-              Forms behind a CAPTCHA are not filled in automatically. They are listed as failed so you can send them by hand.
+              Forms behind a CAPTCHA or an anti-spam question, and reservation forms, are never filled in automatically. They are
+              listed so you can send them by hand.
             </p>
           </div>
         ) : (
           <ol className="result-list">
             {ordered.map((company) => {
               const result = results[company.id];
-              const failed = result.status === "failed" || result.status === "unconfirmed";
+              const failed = result.status === "failed" || result.status === "unconfirmed" || Boolean(result.setAside && !result.status);
               const expanded = openRow === company.id;
               const target = result.formUrl ?? company.contactUrl ?? company.websiteUrl;
               const subject = personalise(template.subject, company.name);
@@ -509,6 +603,9 @@ function SendDialog({
                     {result.state === "waiting" ? <span className="status-pill tone-idle">Waiting</span> : null}
                     {result.state === "sending" ? <span className="status-pill tone-idle spinner">Sending</span> : null}
                     {result.state === "done" && result.status ? <StatusPill status={result.status} /> : null}
+                    {result.state === "done" && !result.status && result.setAside ? (
+                      <span className="status-pill tone-warn">Send by hand</span>
+                    ) : null}
                   </button>
                   {expanded ? (
                     <div className="result-actions">
@@ -520,7 +617,7 @@ function SendDialog({
                           </p>
                           <div className="flex flex-wrap gap-2">
                             <button type="button" className="btn" onClick={() => retry(company)} disabled={phase === "sending"}>
-                              Retry automatically
+                              {result.setAside && !result.status ? "Try automatically anyway" : "Retry automatically"}
                             </button>
                             {target ? (
                               <a href={target} target="_blank" rel="noreferrer" className="btn-ghost inline-flex items-center">
@@ -575,13 +672,15 @@ function SendDialog({
               disabled={problems.length > 0 || contacted === null || recipients.length === 0}
               onClick={start}
             >
-              Send to {recipients.length} compan{recipients.length === 1 ? "y" : "ies"}
+              {automatic.length > 0
+                ? `Send to ${automatic.length} compan${automatic.length === 1 ? "y" : "ies"}`
+                : "List them to send by hand"}
             </button>
           </>
         ) : phase === "done" ? (
           <>
-            {counts.failed + counts.unconfirmed > 0 ? (
-              <span className="mr-auto text-sm text-muted">Click a failed or unconfirmed row to retry or send it by hand.</span>
+            {counts.failed + counts.unconfirmed + counts.byHand > 0 ? (
+              <span className="mr-auto text-sm text-muted">Click a row to retry it or send it by hand.</span>
             ) : null}
             <button type="button" className="btn" onClick={close}>
               Done

@@ -55,6 +55,10 @@ export type Company = {
   recruitment_url: string | null;
   contact_form: ContactFormStatus | null;
   category: string | null;
+  /** Themed sector above the category (scripts/sectors.mjs). */
+  sector: string | null;
+  /** Main image of the company website, once it has been looked up. */
+  hero_image_url: string | null;
   site_description: string | null;
   region_inferred: boolean;
   industry_inferred: boolean;
@@ -73,8 +77,11 @@ export type CompanyQuery = {
   region: string;
   industry: string;
   category: string;
+  sector: string;
   city: string;
   reach: Reach;
+  /** Only companies that have not received a message yet. */
+  unsent: boolean;
   sort: "name" | "industry" | "region" | "city";
   view: "card" | "list";
   page: number;

@@ -52,6 +52,30 @@ const PAGES = {
       <input name="name"><input type="email" name="email"><textarea name="message"></textarea><button>Send</button>
     </form>`),
   "/none": page(`<p>Bel ons op 010-1234567 of mail info@example.nl</p>`),
+  "/antispam": page(`
+    <form action="/generic-submit" method="post">
+      <label for="n">Naam</label><input id="n" name="naam"><label for="e">E-mail</label><input id="e" type="email" name="email">
+      <label for="m">Bericht</label><textarea id="m" name="bericht"></textarea>
+      <label for="q">Wat is 1 + 1? *</label><input id="q" name="vraag_check" required><button>Verstuur</button>
+    </form>`),
+  "/booking": page(`
+    <form action="/generic-submit" method="post">
+      <label for="n">Naam</label><input id="n" name="naam"><label for="e">E-mail</label><input id="e" type="email" name="email">
+      <label for="d">Datum *</label><input id="d" type="date" name="datum" required>
+      <label for="p">Aantal personen *</label><input id="p" type="number" name="personen" required>
+      <label for="m">Opmerkingen</label><textarea id="m" name="bericht"></textarea><button>Reserveer</button>
+    </form>`),
+  "/no-message": page(`
+    <form action="/generic-submit" method="post">
+      <label for="n">Naam</label><input id="n" name="naam" required><label for="e">E-mail</label><input id="e" type="email" name="email" required>
+      <label for="t">Telefoon</label><input id="t" type="tel" name="telefoon"><button>Bel mij terug</button>
+    </form>`),
+};
+
+// A second site whose contact page has no form but whose home page has one (one-page sites).
+const HOME_SITE = {
+  "/": PAGES["/generic"],
+  "/contact": page(`<h1>Contact</h1><p>Gebruik het formulier op de homepage.</p>`),
 };
 
 function readBody(request) {
@@ -183,6 +207,78 @@ await check("incomplete template is refused before contacting the site", async (
   const outcome = await sendContactMessage(`${base}/generic`, { ...sender, email: "" }, "Acme");
   assert.equal(outcome.status, "failed");
   assert.match(outcome.detail, /email/);
+});
+
+await check("anti-spam question: treated as a CAPTCHA, nothing posted", async () => {
+  const before = received.generic;
+  const outcome = await sendContactMessage(`${base}/antispam`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /CAPTCHA.*anti-spam/);
+  assert.equal(received.generic, before, "nothing may be posted");
+});
+
+await check("reservation form is never used for a message", async () => {
+  const before = received.generic;
+  const outcome = await sendContactMessage(`${base}/booking`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /No contact form/);
+  assert.equal(received.generic, before, "nothing may be posted");
+});
+
+await check("form without a message field is not used", async () => {
+  const before = received.generic;
+  const outcome = await sendContactMessage(`${base}/no-message`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.equal(received.generic, before, "nothing may be posted");
+});
+
+await check("contact page without a form falls back to the form on the home page", async () => {
+  const home = createServer(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && HOME_SITE[url.pathname]) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return response.end(HOME_SITE[url.pathname]);
+    }
+    if (request.method === "POST" && url.pathname === "/generic-submit") {
+      await readBody(request);
+      response.writeHead(200, { "content-type": "text/html" });
+      return response.end(page(`<div class="success">Bedankt voor uw bericht!</div>`));
+    }
+    response.writeHead(404).end("not found");
+  });
+  await new Promise((resolve) => home.listen(0, "127.0.0.1", resolve));
+  try {
+    const outcome = await sendContactMessage(`http://127.0.0.1:${home.address().port}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.match(outcome.formUrl, /\/$/);
+  } finally {
+    home.close();
+  }
+});
+
+await check("a slow first answer is retried once", async () => {
+  let calls = 0;
+  const flaky = createServer(async (request, response) => {
+    calls += 1;
+    if (calls === 1) {
+      response.writeHead(503).end("busy");
+      return;
+    }
+    if (request.method === "GET") {
+      response.writeHead(200, { "content-type": "text/html" });
+      return response.end(PAGES["/generic"].replace("/generic-submit", "/ok"));
+    }
+    await readBody(request);
+    response.writeHead(200, { "content-type": "text/html" });
+    return response.end(page(`<div class="success">Bedankt voor uw bericht!</div>`));
+  });
+  await new Promise((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+  try {
+    const outcome = await sendContactMessage(`http://127.0.0.1:${flaky.address().port}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+  } finally {
+    flaky.close();
+  }
 });
 
 server.close();

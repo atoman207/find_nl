@@ -18,10 +18,13 @@ export async function GET(request: Request) {
         pageCount: 1,
       });
     }
-    const result = await listCompanies(query);
+    const { summaries, total, ...result } = await listCompanies(query, { withTotal: true });
+    const count = total ?? 0;
     return NextResponse.json({
       ...result,
-      pageCount: Math.max(1, Math.ceil(result.total / result.pageSize)),
+      companies: result.companies.map((company) => ({ ...company, contacted: summaries.get(company.external_id)?.delivered ?? null })),
+      total: count,
+      pageCount: Math.max(1, Math.ceil(count / result.pageSize)),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not retrieve companies.";

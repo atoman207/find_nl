@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CreateUserForm, UserActions } from "@/app/admin/users/admin-forms";
 import { Avatar } from "@/components/avatar";
+import { MessagesByUserChart } from "@/components/messages-by-user-chart";
 import { formatCount } from "@/lib/format";
 import { listUsers, requireAdmin } from "@/lib/users";
 
@@ -19,6 +20,8 @@ export default async function AdminUsersPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Manage users</h1>
         <p className="text-sm text-muted">{formatCount(users.length)} accounts. Only administrators can see this page.</p>
       </div>
+
+      <MessagesByUserChart users={users} currentUserId={admin.id} />
 
       <CreateUserForm />
 

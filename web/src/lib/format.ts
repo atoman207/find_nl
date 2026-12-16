@@ -1,10 +1,14 @@
 import type { Company, ContactFormStatus, Reach } from "@/lib/types";
 
-const numberFormat = new Intl.NumberFormat("nl-NL");
+const numberFormat = new Intl.NumberFormat("nl-NL", { useGrouping: true });
 
+/** Groups digits by thousands with a semicolon: 178423 → 178;423. */
 export function formatCount(value: number | null | undefined) {
   if (value === null || value === undefined) return "–";
-  return numberFormat.format(value);
+  return numberFormat
+    .formatToParts(value)
+    .map((part) => (part.type === "group" ? ";" : part.value))
+    .join("");
 }
 
 export function pageLabel(url: string | null) {
@@ -34,6 +38,19 @@ export function socialLinks(company: Pick<Company, "social_linkedin" | "social_y
     ["LinkedIn", company.social_linkedin],
     ["YouTube", company.social_youtube],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
+}
+
+const CATEGORY_NAMES: Record<string, string> = {
+  It: "IT",
+  Doityourself: "DIY store",
+  Ngo: "NGO",
+  Hifi: "Hi-fi",
+  Tv: "TV",
+};
+
+/** Display name for a category ("It" -> "IT", "Doityourself" -> "DIY store"). */
+export function categoryName(category: string) {
+  return CATEGORY_NAMES[category] ?? category.replace(/_/g, " ");
 }
 
 export const REACH_OPTIONS: { value: Reach; label: string }[] = [
@@ -92,6 +109,8 @@ export function parseCompanyQuery(
     region: /^[A-Za-z0-9]+$/.test(regionValue) ? regionValue : "",
     industry: /^[A-Za-z0-9]+$/.test(industryValue) ? industryValue : "",
     category: readParam(input, "category").trim().slice(0, 80),
+    sector: readParam(input, "sector").trim().slice(0, 60),
+    unsent: readParam(input, "show") === "new",
     city: readParam(input, "city").trim().slice(0, 80),
     reach,
     sort: sort as "name" | "industry" | "region" | "city",
@@ -107,8 +126,10 @@ export function directoryHref(query: {
   region?: string;
   industry?: string;
   category?: string;
+  sector?: string;
   city?: string;
   reach?: Reach;
+  unsent?: boolean;
   sort?: string;
   view?: string;
   page?: number;
@@ -118,9 +139,11 @@ export function directoryHref(query: {
   if (query.q) params.set("q", query.q);
   if (query.region) params.set("region", query.region);
   if (query.industry) params.set("industry", query.industry);
+  if (query.sector) params.set("sector", query.sector);
   if (query.category) params.set("category", query.category);
   if (query.city) params.set("city", query.city);
   if (query.reach) params.set("reach", query.reach);
+  if (query.unsent) params.set("show", "new");
   if (query.sort && query.sort !== "name") params.set("sort", query.sort);
   if (query.view === "list") params.set("view", "list");
   if (query.pageSize && query.pageSize !== DEFAULT_PAGE_SIZE) params.set("pageSize", String(query.pageSize));

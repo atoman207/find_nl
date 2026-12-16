@@ -1,14 +1,20 @@
+import Image from "next/image";
 import Link from "next/link";
 import { CompanyCard, toOutboxCompany } from "@/components/company-card";
 import { CompanyList } from "@/components/company-list";
+import { CompanyModalRoot } from "@/components/company-modal";
 import { OutboxProvider, SelectionBar } from "@/components/outbox";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { trackActivity } from "@/lib/activity";
-import { UNMATCHED, getDirectoryCatalog, getProfileCounts, getSearchCoverage, listCategories, listCities, listCompanies } from "@/lib/data";
-import { DEFAULT_PAGE_SIZE, PAGE_SIZES, REACH_OPTIONS, directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
-import { getSendSummaries, getSenderProfile } from "@/lib/messages";
+import { UNMATCHED, getDirectoryCatalog, getDirectoryFacets, listCompanies } from "@/lib/data";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES, REACH_OPTIONS, categoryName, directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
+import { getSenderProfile } from "@/lib/messages";
+import { SECTORS } from "@/lib/sectors";
 import type { CompanyQuery } from "@/lib/types";
 import { requireUser } from "@/lib/users";
+import regionCredits from "../../public/regions/credits.json";
+
+const credits = regionCredits as Record<string, { subject: string; author: string; license: string; source: string }>;
 
 function companyLabel(count: number) {
   return `${formatCount(count)} ${count === 1 ? "company" : "companies"}`;
@@ -35,20 +41,13 @@ export default async function Home({
   const user = await requireUser();
   const query = parseCompanyQuery(await searchParams, { pageSize: DEFAULT_PAGE_SIZE });
 
+  // Three queries in parallel: names (cached), one page of companies, and every count on the page in one statement.
   const loaded = await Promise.all([
     getDirectoryCatalog(),
-    listCompanies(query),
-    getSearchCoverage(),
-    getProfileCounts({ q: query.q, category: query.category, city: query.city, reach: query.reach }),
-    listCategories(query),
-    listCities(query),
+    listCompanies(query, { withTotal: false }),
+    getDirectoryFacets(query),
     getSenderProfile(user.id),
-  ])
-    .then(async (results) => ({
-      results,
-      summaries: await getSendSummaries(results[1].companies.map((company) => company.external_id)),
-    }))
-    .catch((error: unknown) => (error instanceof Error ? error : new Error("The database could not be read.")));
+  ]).catch((error: unknown) => (error instanceof Error ? error : new Error("The database could not be read.")));
   if (loaded instanceof Error) {
     return (
       <main className="page-shell">
@@ -56,267 +55,364 @@ export default async function Home({
       </main>
     );
   }
-  {
-    const {
-      results: [catalog, listing, coverage, counts, categories, cities, template],
-      summaries,
-    } = loaded;
+  const [catalog, listing, facets, template] = loaded;
 
-    const { sections, regions } = catalog;
-    const provinces = regions.filter((row) => row.level === "province");
-    const landsdelen = regions.filter((row) => row.level === "landsdeel");
-    const pageCount = Math.max(1, Math.ceil(listing.total / listing.pageSize));
-    const start = listing.total === 0 ? 0 : (listing.page - 1) * listing.pageSize + 1;
-    const end = Math.min(listing.total, listing.page * listing.pageSize);
-    const selectedRegion =
-      query.region === UNMATCHED ? { name: "region unknown" } : regions.find((row) => row.cbs_key === query.region);
-    const selectedIndustry =
-      query.industry === UNMATCHED ? { title: "Industry not matched" } : sections.find((row) => row.cbs_key === query.industry);
-    const selectedReach = REACH_OPTIONS.find((option) => option.value === query.reach && option.value);
-    // Chip counts use the same filters as the listing: selecting a chip shows exactly that many companies.
-    const inIndustry = (region: string) => counts.count(region, query.industry);
-    const inRegion = (industry: string) => counts.count(query.region, industry);
-    const filterSummary = [
-      selectedRegion?.name,
-      selectedIndustry?.title,
-      query.category || null,
-      query.city || null,
-      selectedReach?.label,
-      query.q ? `“${query.q}”` : null,
-    ].filter(Boolean) as string[];
-    trackActivity(
-      user,
-      "Viewed the directory",
-      [query.view === "list" ? "List" : "Cards", ...filterSummary, query.page > 1 ? `page ${query.page}` : null]
-        .filter(Boolean)
-        .join(" · "),
-    );
-    const kept = {
-      q: query.q,
-      region: query.region,
-      industry: query.industry,
-      category: query.category,
-      city: query.city,
-      reach: query.reach,
-      sort: query.sort,
-      view: query.view,
-      pageSize: query.pageSize,
-    };
-    const allParams = new URLSearchParams({ all: "1" });
-    for (const key of ["q", "region", "industry", "category", "city", "reach"] as const) {
-      if (query[key]) allParams.set(key, query[key]);
-    }
-    const sizeOptions = [...new Set([...PAGE_SIZES, query.pageSize])]
-      .sort((a, b) => a - b)
-      .map((size) => ({ size, href: directoryHref({ ...kept, pageSize: size, page: undefined }) }));
-    const hasFilters = filterSummary.length > 0;
-    const categoryOptions =
-      query.category && !categories.some((row) => row.category === query.category)
-        ? [{ category: query.category, total: listing.total }, ...categories]
-        : categories;
-
-    return (
-      <main className="page-shell">
-        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {[
-            ["Companies", formatCount(coverage.total), "In the Netherlands, stored"],
-            ["With a website", formatCount(coverage.websites), `${formatCount(coverage.checked)} checked so far`],
-            ["Contact pages", formatCount(coverage.contacts), `${percent(coverage.contacts, coverage.checked)} of checked sites`],
-            ["Automatic forms", formatCount(coverage.forms), `${formatCount(coverage.captcha)} more behind a CAPTCHA`],
-            ["Careers pages", formatCount(coverage.careers), `${percent(coverage.careers, coverage.checked)} of checked sites`],
-          ].map(([label, value, note]) => (
-            <article key={label} className="stat">
-              <p className="text-xs uppercase tracking-wide text-muted">{label}</p>
-              <p className="mt-1 text-2xl font-semibold tracking-tight">{value}</p>
-              <p className="text-sm text-muted">{note}</p>
-            </article>
-          ))}
-        </section>
-
-        <SearchPanel
-          query={query}
-          categories={categoryOptions}
-          cities={cities.map((row) => row.city)}
-          clearHref={hasFilters ? directoryHref({ sort: query.sort, view: query.view, pageSize: query.pageSize }) : null}
-        />
-
-        <section className="flex flex-col gap-3">
-          <div>
-            <h2 className="text-xl font-semibold">Region</h2>
-            <p className="text-sm text-muted">Province, then landsdeel. Numbers follow the other filters.</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Chip
-              href={directoryHref({ ...kept, region: "", page: undefined })}
-              selected={!query.region || query.region === "NL01"}
-              title="All of the Netherlands"
-              detail={companyLabel(inIndustry(""))}
-            />
-            {provinces.map((region) => (
-              <Chip
-                key={region.cbs_key}
-                href={directoryHref({ ...kept, region: region.cbs_key, city: "", page: undefined })}
-                selected={query.region === region.cbs_key}
-                title={region.name}
-                detail={companyLabel(inIndustry(region.cbs_key))}
-              />
-            ))}
-            {inIndustry(UNMATCHED) > 0 || query.region === UNMATCHED ? (
-              <Chip
-                href={directoryHref({ ...kept, region: UNMATCHED, city: "", page: undefined })}
-                selected={query.region === UNMATCHED}
-                title="Region unknown"
-                detail={companyLabel(inIndustry(UNMATCHED))}
-              />
-            ) : null}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {landsdelen.map((region) => (
-              <Chip
-                key={region.cbs_key}
-                href={directoryHref({ ...kept, region: region.cbs_key, city: "", page: undefined })}
-                selected={query.region === region.cbs_key}
-                title={region.name}
-                detail={`Landsdeel · ${companyLabel(inIndustry(region.cbs_key))}`}
-              />
-            ))}
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-3">
-          <div>
-            <h2 className="text-xl font-semibold">Industry</h2>
-            <p className="text-sm text-muted">SBI sections. Pick a category in the search above for a finer split.</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Chip
-              href={directoryHref({ ...kept, industry: "", page: undefined })}
-              selected={!query.industry}
-              title="All industries"
-              detail={companyLabel(inRegion(""))}
-            />
-            {sections.map((industry) => (
-              <Chip
-                key={industry.cbs_key}
-                href={directoryHref({ ...kept, industry: industry.cbs_key, category: "", page: undefined })}
-                selected={query.industry === industry.cbs_key}
-                title={industry.title}
-                detail={companyLabel(inRegion(industry.cbs_key))}
-              />
-            ))}
-            {inRegion(UNMATCHED) > 0 || query.industry === UNMATCHED ? (
-              <Chip
-                href={directoryHref({ ...kept, industry: UNMATCHED, category: "", page: undefined })}
-                selected={query.industry === UNMATCHED}
-                title="Industry not matched"
-                detail={companyLabel(inRegion(UNMATCHED))}
-              />
-            ) : null}
-          </div>
-        </section>
-
-        <OutboxProvider template={template}>
-          <section className="flex flex-col gap-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-              <div>
-                <h2 className="text-xl font-semibold">Companies</h2>
-                <p className="text-sm text-muted">
-                  {formatCount(start)}–{formatCount(end)} of {formatCount(listing.total)}
-                  {filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="view-toggle" role="group" aria-label="Company view">
-                  <Link href={directoryHref({ ...kept, view: "card", page: query.page })} aria-current={query.view === "card" ? "true" : undefined}>
-                    Cards
-                  </Link>
-                  <Link href={directoryHref({ ...kept, view: "list", page: query.page })} aria-current={query.view === "list" ? "true" : undefined}>
-                    List
-                  </Link>
-                </div>
-                <PageSizeSelect value={query.pageSize} options={sizeOptions} />
-              </div>
-            </div>
-
-            <SelectionBar
-              pageCompanies={listing.companies.map(toOutboxCompany)}
-              total={listing.total}
-              allHref={`/api/companies?${allParams}`}
-            />
-
-            {listing.companies.length > 0 ? (
-              query.view === "list" ? (
-                <CompanyList companies={listing.companies} summaries={summaries} />
-              ) : (
-                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                  {listing.companies.map((company) => (
-                    <CompanyCard key={company.id} company={company} summary={summaries.get(company.external_id)} />
-                  ))}
-                </div>
-              )
-            ) : (
-              <p className="panel px-4 py-8 text-center text-muted">No companies match this search.</p>
-            )}
-
-            <nav className="flex items-center justify-between gap-3 text-sm">
-              {listing.page > 1 ? (
-                <Link href={directoryHref({ ...kept, page: listing.page - 1 })} className="pager text-sm">
-                  Previous
-                </Link>
-              ) : (
-                <span />
-              )}
-              <span className="text-muted">
-                Page {formatCount(listing.page)} of {formatCount(pageCount)}
-              </span>
-              {listing.page < pageCount ? (
-                <Link href={directoryHref({ ...kept, page: listing.page + 1 })} className="pager text-sm">
-                  Next
-                </Link>
-              ) : (
-                <span />
-              )}
-            </nav>
-          </section>
-        </OutboxProvider>
-      </main>
-    );
+  const { sections, regions } = catalog;
+  const provinces = regions.filter((row) => row.level === "province");
+  const landsdelen = regions.filter((row) => row.level === "landsdeel");
+  const total = facets.count(query.region, query.industry);
+  const pageCount = Math.max(1, Math.ceil(total / listing.pageSize));
+  const start = total === 0 ? 0 : (listing.page - 1) * listing.pageSize + 1;
+  const end = Math.min(total, listing.page * listing.pageSize);
+  const selectedRegion =
+    query.region === UNMATCHED ? { name: "Region unknown" } : regions.find((row) => row.cbs_key === query.region);
+  const selectedIndustry =
+    query.industry === UNMATCHED ? { title: "Industry not matched" } : sections.find((row) => row.cbs_key === query.industry);
+  const selectedReach = REACH_OPTIONS.find((option) => option.value === query.reach && option.value);
+  // Counts follow the other filters: selecting a card or chip shows exactly the number printed on it.
+  const inRegion = (region: string) => facets.count(region, query.industry);
+  const inIndustry = (industry: string) => facets.count(query.region, industry);
+  const filterSummary = [
+    selectedRegion?.name,
+    query.sector || null,
+    query.category ? categoryName(query.category) : null,
+    selectedIndustry?.title,
+    query.city || null,
+    selectedReach?.label,
+    query.unsent ? "Not contacted yet" : null,
+    query.q ? `“${query.q}”` : null,
+  ].filter(Boolean) as string[];
+  trackActivity(
+    user,
+    "Viewed the directory",
+    [query.view === "list" ? "List" : "Cards", ...filterSummary, query.page > 1 ? `page ${query.page}` : null].filter(Boolean).join(" · "),
+  );
+  const kept = {
+    q: query.q,
+    region: query.region,
+    industry: query.industry,
+    sector: query.sector,
+    category: query.category,
+    city: query.city,
+    reach: query.reach,
+    unsent: query.unsent,
+    sort: query.sort,
+    view: query.view,
+    pageSize: query.pageSize,
+  };
+  const allParams = new URLSearchParams({ all: "1" });
+  for (const key of ["q", "region", "industry", "sector", "category", "city", "reach"] as const) {
+    if (query[key]) allParams.set(key, query[key]);
   }
+  if (query.unsent) allParams.set("show", "new");
+  const sizeOptions = [...new Set([...PAGE_SIZES, query.pageSize])]
+    .sort((a, b) => a - b)
+    .map((size) => ({ size, href: directoryHref({ ...kept, pageSize: size, page: undefined }) }));
+  const categoryOptions =
+    query.category && !facets.categories.some((row) => row.category === query.category)
+      ? [{ category: query.category, total }, ...facets.categories]
+      : facets.categories;
+  const { coverage } = facets;
+  const everyone = facets.contacted + facets.notContacted;
+
+  return (
+    <main className="page-shell">
+      <section className="hero">
+        <div className="hero-text">
+          <p className="hero-kicker">Netherlands company directory</p>
+          <h1 className="hero-title">{formatCount(coverage.total)} companies, by region and sector</h1>
+          <p className="hero-sub">
+            {formatCount(coverage.websites)} with a website · {formatCount(coverage.contacts)} contact pages found (
+            {percent(coverage.contacts, coverage.checked)} of checked sites) · {formatCount(coverage.forms)} automatic forms ·{" "}
+            {formatCount(coverage.careers)} careers pages
+          </p>
+          <form action="/" method="get" className="hero-search">
+            <input name="q" defaultValue={query.q} placeholder="Search a company name or what it does" className="field" />
+            <KeptFields query={query} omit={["q"]} />
+            <button type="submit" className="btn">
+              Search
+            </button>
+          </form>
+        </div>
+        <div className="hero-mosaic" aria-hidden="true">
+          {["PV27", "PV28", "PV23", "PV26"].map((key, index) => (
+            <Image key={key} src={`/regions/${key}.webp`} alt="" width={280} height={180} priority={index < 2} sizes="180px" />
+          ))}
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-3" aria-labelledby="regions-title">
+        <div className="section-head">
+          <h2 id="regions-title" className="section-title">
+            Region
+          </h2>
+          <p className="text-sm text-muted">Pick a province. Numbers follow the other filters.</p>
+        </div>
+        <div className="region-grid">
+          <Link
+            href={directoryHref({ ...kept, region: "", city: "", page: undefined })}
+            aria-current={!query.region || query.region === "NL01" ? "true" : undefined}
+            className="region-card region-card-all"
+          >
+            <span className="region-card-text">
+              <span className="region-card-name">All of the Netherlands</span>
+              <span className="region-card-count">{companyLabel(inRegion(""))}</span>
+            </span>
+          </Link>
+          {provinces.map((region) => {
+            const credit = credits[region.cbs_key];
+            return (
+              <Link
+                key={region.cbs_key}
+                href={directoryHref({ ...kept, region: region.cbs_key, city: "", page: undefined })}
+                aria-current={query.region === region.cbs_key ? "true" : undefined}
+                className="region-card"
+                title={credit ? `${region.name} — photo: ${credit.subject}, ${credit.author} (${credit.license})` : region.name}
+              >
+                <Image src={`/regions/${region.cbs_key}.webp`} alt="" fill sizes="(min-width: 1280px) 16vw, (min-width: 768px) 25vw, 50vw" />
+                <span className="region-card-text">
+                  <span className="region-card-name">{region.name}</span>
+                  <span className="region-card-count">{companyLabel(inRegion(region.cbs_key))}</span>
+                </span>
+              </Link>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {landsdelen.map((region) => (
+            <Chip
+              key={region.cbs_key}
+              href={directoryHref({ ...kept, region: region.cbs_key, city: "", page: undefined })}
+              selected={query.region === region.cbs_key}
+              title={region.name}
+              detail={companyLabel(inRegion(region.cbs_key))}
+            />
+          ))}
+          {inRegion(UNMATCHED) > 0 || query.region === UNMATCHED ? (
+            <Chip
+              href={directoryHref({ ...kept, region: UNMATCHED, city: "", page: undefined })}
+              selected={query.region === UNMATCHED}
+              title="Region unknown"
+              detail={companyLabel(inRegion(UNMATCHED))}
+            />
+          ) : null}
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-3" aria-labelledby="sectors-title">
+        <div className="section-head">
+          <h2 id="sectors-title" className="section-title">
+            Sector
+          </h2>
+          <p className="text-sm text-muted">Pick a sector, then narrow it to a category.</p>
+        </div>
+        <div className="sector-grid">
+          <Link
+            href={directoryHref({ ...kept, sector: "", category: "", page: undefined })}
+            aria-current={!query.sector ? "true" : undefined}
+            className="sector-card"
+            style={{ ["--hue" as string]: "160" }}
+          >
+            <span className="sector-dot" aria-hidden="true" />
+            <span className="sector-name">All sectors</span>
+            <span className="sector-count">{formatCount([...facets.sectors.values()].reduce((sum, value) => sum + value, 0))}</span>
+          </Link>
+          {SECTORS.map((sector) => {
+            const count = facets.sectors.get(sector.name) ?? 0;
+            const selected = query.sector === sector.name;
+            if (!count && !selected) return null;
+            return (
+              <Link
+                key={sector.name}
+                href={directoryHref({ ...kept, sector: selected ? "" : sector.name, category: "", page: undefined })}
+                aria-current={selected ? "true" : undefined}
+                className="sector-card"
+                title={sector.hint}
+                style={{ ["--hue" as string]: String(sector.hue) }}
+              >
+                <span className="sector-dot" aria-hidden="true" />
+                <span className="sector-name">{sector.name}</span>
+                <span className="sector-count">{formatCount(count)}</span>
+              </Link>
+            );
+          })}
+        </div>
+        {query.sector ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm font-semibold">Categories in {query.sector}</p>
+            <div className="flex flex-wrap gap-2">
+              <Chip
+                href={directoryHref({ ...kept, category: "", page: undefined })}
+                selected={!query.category}
+                title={`All of ${query.sector}`}
+                detail={companyLabel(facets.sectors.get(query.sector) ?? 0)}
+              />
+              {categoryOptions.slice(0, 40).map((row) => (
+                <Chip
+                  key={row.category}
+                  href={directoryHref({ ...kept, category: query.category === row.category ? "" : row.category, page: undefined })}
+                  selected={query.category === row.category}
+                  title={categoryName(row.category)}
+                  detail={companyLabel(row.total)}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      <FilterBar
+        query={query}
+        categories={categoryOptions}
+        cities={facets.cities.map((row) => row.city)}
+        industries={[
+          { key: "", label: `All industries (${formatCount(inIndustry(""))})` },
+          ...sections.map((row) => ({ key: row.cbs_key, label: `${row.title} (${formatCount(inIndustry(row.cbs_key))})` })),
+          { key: UNMATCHED, label: `Industry not matched (${formatCount(inIndustry(UNMATCHED))})` },
+        ]}
+        clearHref={filterSummary.length ? directoryHref({ sort: query.sort, view: query.view, pageSize: query.pageSize }) : null}
+      />
+
+      <OutboxProvider template={template}>
+        <section className="flex flex-col gap-4" aria-labelledby="companies-title">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h2 id="companies-title" className="section-title">
+                Companies
+              </h2>
+              <p className="text-sm text-muted">
+                {formatCount(start)}–{formatCount(end)} of {formatCount(total)}
+                {filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="view-toggle" role="group" aria-label="Which companies">
+                <Link
+                  href={directoryHref({ ...kept, unsent: false, page: undefined })}
+                  aria-current={!query.unsent ? "true" : undefined}
+                  title="Every company, including those that already received a message"
+                >
+                  View all <span className="toggle-count">{formatCount(everyone)}</span>
+                </Link>
+                <Link
+                  href={directoryHref({ ...kept, unsent: true, page: undefined })}
+                  aria-current={query.unsent ? "true" : undefined}
+                  title="Only companies that have not received a message from anyone"
+                >
+                  View only not contacted <span className="toggle-count">{formatCount(facets.notContacted)}</span>
+                </Link>
+              </div>
+              <div className="view-toggle" role="group" aria-label="Company view">
+                <Link href={directoryHref({ ...kept, view: "card", page: query.page })} aria-current={query.view === "card" ? "true" : undefined}>
+                  Cards
+                </Link>
+                <Link href={directoryHref({ ...kept, view: "list", page: query.page })} aria-current={query.view === "list" ? "true" : undefined}>
+                  List
+                </Link>
+              </div>
+              <PageSizeSelect value={query.pageSize} options={sizeOptions} />
+            </div>
+          </div>
+          {facets.contacted > 0 && !query.unsent ? (
+            <p className="text-sm text-muted">
+              {formatCount(facets.contacted)} of these companies {facets.contacted === 1 ? "has" : "have"} already received a message;
+              the sender is shown on each. They are never messaged twice.
+            </p>
+          ) : null}
+
+          <SelectionBar pageCompanies={listing.companies.map(toOutboxCompany)} total={total} allHref={`/api/companies?${allParams}`} />
+
+          {listing.companies.length > 0 ? (
+            query.view === "list" ? (
+              <CompanyList companies={listing.companies} summaries={listing.summaries} />
+            ) : (
+              <div className="card-grid">
+                {listing.companies.map((company) => (
+                  <CompanyCard key={company.id} company={company} summary={listing.summaries.get(company.external_id)} />
+                ))}
+              </div>
+            )
+          ) : (
+            <p className="panel px-4 py-8 text-center text-muted">No companies match this search.</p>
+          )}
+
+          <nav className="flex items-center justify-between gap-3 text-sm">
+            {listing.page > 1 ? (
+              <Link href={directoryHref({ ...kept, page: listing.page - 1 })} className="pager text-sm">
+                Previous
+              </Link>
+            ) : (
+              <span />
+            )}
+            <span className="text-muted">
+              Page {formatCount(listing.page)} of {formatCount(pageCount)}
+            </span>
+            {listing.page < pageCount ? (
+              <Link href={directoryHref({ ...kept, page: listing.page + 1 })} className="pager text-sm">
+                Next
+              </Link>
+            ) : (
+              <span />
+            )}
+          </nav>
+        </section>
+        <CompanyModalRoot />
+      </OutboxProvider>
+
+      <p className="text-xs text-muted">
+        Region photos from Wikimedia Commons (hover a card for its author and licence). Company data from OpenStreetMap
+        contributors (ODbL) and Wikidata.
+      </p>
+    </main>
+  );
 }
 
-function SearchPanel({
+type KeptKey = "q" | "region" | "industry" | "sector" | "category" | "city" | "reach" | "sort" | "view" | "pageSize" | "show";
+
+/** Hidden fields that carry the current filters through a GET form, except those the form itself sets. */
+function KeptFields({ query, omit }: { query: CompanyQuery; omit: KeptKey[] }) {
+  const values: [KeptKey, string][] = [
+    ["q", query.q],
+    ["region", query.region],
+    ["industry", query.industry],
+    ["sector", query.sector],
+    ["category", query.category],
+    ["city", query.city],
+    ["reach", query.reach],
+    ["sort", query.sort === "name" ? "" : query.sort],
+    ["view", query.view === "list" ? "list" : ""],
+    ["pageSize", query.pageSize === DEFAULT_PAGE_SIZE ? "" : String(query.pageSize)],
+    ["show", query.unsent ? "new" : ""],
+  ];
+  return (
+    <>
+      {values
+        .filter(([key, value]) => value && !omit.includes(key))
+        .map(([key, value]) => (
+          <input key={key} type="hidden" name={key} value={value} />
+        ))}
+    </>
+  );
+}
+
+function FilterBar({
   query,
   categories,
   cities,
+  industries,
   clearHref,
 }: {
   query: CompanyQuery;
   categories: { category: string; total: number }[];
   cities: string[];
+  industries: { key: string; label: string }[];
   clearHref: string | null;
 }) {
   return (
-    <form action="/" method="get" className="panel flex flex-col gap-4 p-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold">Search companies</h2>
-          <p className="text-sm text-muted">
-            Combine a keyword, city, category and whether the company can be messaged with the region and industry below.
-          </p>
-        </div>
-        {clearHref ? (
-          <Link href={clearHref} className="text-sm font-medium text-accent">
-            Clear filters
-          </Link>
-        ) : null}
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">Keyword</span>
-          <input name="q" defaultValue={query.q} placeholder="Name or website text" className="field" />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">City</span>
+    <form action="/" method="get" className="panel filter-bar">
+      <div className="filter-grid">
+        <label className="filter-field">
+          <span>City</span>
           <input name="city" defaultValue={query.city} placeholder="Any city" list="city-options" className="field" />
           <datalist id="city-options">
             {cities.map((city) => (
@@ -324,19 +420,29 @@ function SearchPanel({
             ))}
           </datalist>
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">Category</span>
+        <label className="filter-field">
+          <span>Category{query.sector ? ` in ${query.sector}` : ""}</span>
           <select name="category" defaultValue={query.category} className="field">
             <option value="">Any category</option>
             {categories.map((row) => (
               <option key={row.category} value={row.category}>
-                {row.category} ({formatCount(row.total)})
+                {categoryName(row.category)} ({formatCount(row.total)})
               </option>
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">Can be messaged</span>
+        <label className="filter-field">
+          <span>Industry (SBI)</span>
+          <select name="industry" defaultValue={query.industry} className="field">
+            {industries.map((row) => (
+              <option key={row.key || "all"} value={row.key}>
+                {row.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="filter-field">
+          <span>Can be messaged</span>
           <select name="reach" defaultValue={query.reach} className="field">
             {REACH_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -345,8 +451,8 @@ function SearchPanel({
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">Sort by</span>
+        <label className="filter-field">
+          <span>Sort by</span>
           <select name="sort" defaultValue={query.sort} className="field">
             <option value="name">Name</option>
             <option value="city">City</option>
@@ -355,14 +461,16 @@ function SearchPanel({
           </select>
         </label>
       </div>
-      {query.region ? <input type="hidden" name="region" value={query.region} /> : null}
-      {query.industry ? <input type="hidden" name="industry" value={query.industry} /> : null}
-      {query.view === "list" ? <input type="hidden" name="view" value="list" /> : null}
-      {query.pageSize !== DEFAULT_PAGE_SIZE ? <input type="hidden" name="pageSize" value={query.pageSize} /> : null}
-      <div>
+      <KeptFields query={query} omit={["city", "category", "industry", "reach", "sort"]} />
+      <div className="flex items-center gap-3">
         <button type="submit" className="btn">
-          Search
+          Apply filters
         </button>
+        {clearHref ? (
+          <Link href={clearHref} className="text-sm font-medium text-accent">
+            Clear all filters
+          </Link>
+        ) : null}
       </div>
     </form>
   );

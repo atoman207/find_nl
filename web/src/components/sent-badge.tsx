@@ -12,7 +12,7 @@ export function SentBadge({ summary, companyId }: { summary: SendSummary | undef
       <span className="font-semibold">{summary.delivered ? STATUS_LABEL[shown.status] : "Last attempt failed"}</span>
       <span>
         {" "}
-        by {shown.userName} · {dateTimeFormat.format(new Date(shown.at))}
+        by <strong>{shown.userName}</strong> · {dateTimeFormat.format(new Date(shown.at))}
         {summary.delivered && summary.delivered.count > 1 ? ` · ${summary.delivered.count}×` : ""}
       </span>
     </Link>

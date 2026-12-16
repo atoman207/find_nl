@@ -22,7 +22,8 @@ export function CompanyLogo({
     host ? `https://www.google.com/s2/favicons?domain=${host}&sz=128` : null,
   ].filter((value): value is string => Boolean(value));
   const src = sources[sourceIndex];
-  const initial = name.trim().charAt(0).toUpperCase() || "?";
+  // First letter or digit: "'t Baafje" -> "T".
+  const initial = name.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? "?";
   const frame = size === "sm" ? "logo-frame logo-sm" : "logo-frame";
   const imageClass = size === "sm" ? "h-7 w-7 object-contain" : "h-10 w-10 object-contain";
 

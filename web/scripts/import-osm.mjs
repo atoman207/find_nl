@@ -36,7 +36,11 @@ const INACTIVE = /^(vacant|disused|abandoned|no|closed)$/i;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Each province is fetched in three smaller queries: busy Overpass servers reject one large query.
+const LEISURE =
+  "fitness_centre|sports_centre|sports_hall|golf_course|horse_riding|dance|ice_rink|swimming_pool|climbing|bowling_alley|escape_game|amusement_arcade|water_park|trampoline_park|miniature_golf|sauna|tanning_salon";
+
+// Each province is fetched in smaller queries: busy Overpass servers reject one large query.
+// The first three make up {iso}.json; "leisure" (gyms, sports centres, ...) is cached on its own.
 const QUERY_PARTS = {
   shops: ["nwr(area.p)[name][shop];"],
   offices: ["nwr(area.p)[name][office];", "nwr(area.p)[name][craft];", "nwr(area.p)[name][industrial];"],
@@ -45,7 +49,9 @@ const QUERY_PARTS = {
     `nwr(area.p)[name][tourism~"^(${TOURISM})$"];`,
     "nwr(area.p)[name][healthcare][!amenity];",
   ],
+  leisure: [`nwr(area.p)[name][leisure~"^(${LEISURE})$"][!shop][!amenity];`],
 };
+const BASE_PARTS = ["shops", "offices", "services"];
 
 function provinceQuery(iso, part) {
   return `[out:json][timeout:300];
@@ -199,6 +205,7 @@ function sectionLetter(tags) {
     if (tags.craft === "hairdresser") return "S";
     return "C";
   }
+  if (tags.leisure) return "R";
   if (tags.industrial) {
     if (/warehouse|logistics|port|depot|distributor/.test(tags.industrial)) return "H";
     if (/scrap|waste|recycling/.test(tags.industrial)) return "E";
@@ -210,7 +217,7 @@ function sectionLetter(tags) {
 }
 
 function categoryLabel(tags) {
-  for (const key of ["shop", "office", "craft", "amenity", "tourism", "healthcare", "industrial"]) {
+  for (const key of ["shop", "office", "craft", "amenity", "tourism", "healthcare", "industrial", "leisure"]) {
     const value = tags[key];
     if (value && value !== "yes") return `${key}: ${value.replace(/_/g, " ").replace(/;/g, ", ")}`.slice(0, 400);
     if (value === "yes") return key;
@@ -219,7 +226,7 @@ function categoryLabel(tags) {
 }
 
 function isActive(tags) {
-  for (const key of ["shop", "office", "craft", "amenity", "tourism", "healthcare", "industrial"]) {
+  for (const key of ["shop", "office", "craft", "amenity", "tourism", "healthcare", "industrial", "leisure"]) {
     if (tags[key] && INACTIVE.test(tags[key])) return false;
   }
   return !tags["disused:shop"] && !tags.disused && !tags["abandoned"] && !tags["end_date"];
@@ -320,27 +327,30 @@ async function main() {
     console.log(`fetching ${provinceName} (${iso})`);
     mkdirSync(CACHE_DIR, { recursive: true });
     const cacheFile = new URL(`${iso}.json`, CACHE_DIR);
+    const fetchPart = async (part) => {
+      const partFile = new URL(`${iso}-${part}.json`, CACHE_DIR);
+      if (!FRESH && existsSync(partFile)) return JSON.parse(readFileSync(partFile, "utf8"));
+      const partElements = await overpass(provinceQuery(iso, part));
+      writeFileSync(partFile, JSON.stringify(partElements));
+      await sleep(5_000);
+      return partElements;
+    };
     let elements;
     if (!FRESH && existsSync(cacheFile)) {
       elements = JSON.parse(readFileSync(cacheFile, "utf8"));
-      console.log("  from cache");
+      console.log("  base from cache");
     } else {
       elements = [];
-      for (const part of Object.keys(QUERY_PARTS)) {
-        const partFile = new URL(`${iso}-${part}.json`, CACHE_DIR);
-        let partElements;
-        if (!FRESH && existsSync(partFile)) {
-          partElements = JSON.parse(readFileSync(partFile, "utf8"));
-        } else {
-          partElements = await overpass(provinceQuery(iso, part));
-          writeFileSync(partFile, JSON.stringify(partElements));
-          await sleep(5_000);
-        }
+      for (const part of BASE_PARTS) {
+        const partElements = await fetchPart(part);
         console.log(`  ${part}: ${partElements.length} elements`);
         elements.push(...partElements);
       }
       writeFileSync(cacheFile, JSON.stringify(elements));
     }
+    const leisure = await fetchPart("leisure");
+    console.log(`  leisure: ${leisure.length} elements`);
+    elements.push(...leisure);
     let added = 0;
     for (const element of elements) {
       const company = toCompany(element, provinceName);

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { recordActivity } from "@/lib/activity";
 import { personalise } from "@/lib/contact-form";
 import { getCompany } from "@/lib/data";
-import { getSenderProfile, recordSend } from "@/lib/messages";
+import { alreadySentError, getDelivery, getSenderProfile, recordSend } from "@/lib/messages";
 import { getCurrentUser } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +15,8 @@ export async function POST(request: Request) {
   const batchId = /^[0-9a-f-]{36}$/i.test(body.batchId ?? "") ? body.batchId! : crypto.randomUUID();
   const company = body.companyId ? await getCompany(body.companyId) : null;
   if (!company) return NextResponse.json({ error: "Company not found." }, { status: 404 });
+  const delivery = await getDelivery(company.external_id);
+  if (delivery) return NextResponse.json(alreadySentError(delivery), { status: 409 });
 
   const sender = await getSenderProfile(user.id);
   const note = String(body.note ?? "").trim().slice(0, 500);

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { recordActivity } from "@/lib/activity";
 import { sendContactMessage } from "@/lib/contact-form";
-import { getCompany } from "@/lib/data";
-import { getSenderProfile, recordSend } from "@/lib/messages";
+import { getCompany, rememberContactPage } from "@/lib/data";
+import { alreadySentError, claimSend, getDelivery, getSenderProfile, recordSend } from "@/lib/messages";
 import { getCurrentUser } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
@@ -17,11 +17,33 @@ export async function POST(request: Request) {
   const company = body.companyId ? await getCompany(body.companyId) : null;
   if (!company) return NextResponse.json({ error: "Company not found." }, { status: 404 });
 
+  // A company receives one message: never send again once anyone has sent it one.
+  const release = claimSend(company.external_id);
+  if (!release) return NextResponse.json({ error: "A message to this company is being sent right now." }, { status: 409 });
+  try {
+    const delivery = await getDelivery(company.external_id);
+    if (delivery) return NextResponse.json(alreadySentError(delivery), { status: 409 });
+    return await send(company, user, batchId);
+  } finally {
+    release();
+  }
+}
+
+async function send(
+  company: NonNullable<Awaited<ReturnType<typeof getCompany>>>,
+  user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>,
+  batchId: string,
+) {
   const sender = await getSenderProfile(user.id);
   const target = company.contact_url ?? company.website_url;
   const outcome = target
     ? await sendContactMessage(target, sender, company.name)
     : { status: "failed" as const, detail: "This company has no contact page or website.", filled: [], formUrl: null, platform: null, httpStatus: null };
+
+  if (outcome.formUrl && outcome.platform) {
+    const contactForm = /CAPTCHA/i.test(outcome.detail) ? "captcha" : "form";
+    await rememberContactPage(company.id, outcome.formUrl, contactForm).catch(() => {});
+  }
 
   const saved = await recordSend({ batchId, company, user, sender, outcome });
   await recordActivity(

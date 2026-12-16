@@ -3,7 +3,8 @@
 //   site_description (home page title + meta description) and, when missing, an email address from the contact page.
 // Resumable: only rows without pages_checked_at are visited unless --recheck is passed.
 //
-//   node --env-file=.env.local scripts/find-pages.mjs [--limit 100] [--concurrency 40] [--recheck]
+//   node --env-file=.env.local scripts/find-pages.mjs [--limit 100] [--concurrency 40] [--recheck] [--status form,unreachable] [--timeout 15000]
+// --status re-checks only companies whose last result was one of these (e.g. after improving the form rules).
 import pg from "pg";
 import { findContactForm } from "../src/lib/contact-form.ts";
 
@@ -14,6 +15,8 @@ function arg(name, fallback) {
 const limit = Number(arg("--limit", 0)) || 0;
 const concurrency = Number(arg("--concurrency", 40)) || 40;
 const recheck = process.argv.includes("--recheck");
+const statuses = String(arg("--status", "")).split(",").map((value) => value.trim()).filter((value) => /^[a-z_]+$/.test(value));
+const timeoutMs = Number(arg("--timeout", 9000)) || 9000;
 
 const CONTACT_RE = /(^|[^a-z])(contact|kontakt|contacteer|neem-contact|contactformulier)([^a-z]|$)/i;
 const JOB_RE = /(^|[^a-z])(careers?|jobs?|vacatures?|vacature|werken-bij|werkenbij|werken bij|vacancies|recruitment|join-us|sollicit\w*)([^a-z]|$)/i;
@@ -21,6 +24,12 @@ const SKIP_EXT = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|pdf|zip|woff2?|ico|mp4|we
 const SOFT_404 = /404|not found|niet gevonden|pagina niet|does not exist|page unavailable|pagina bestaat niet/i;
 const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i;
 const USER_AGENT = "Mozilla/5.0 (compatible; NLCompanyDirectory/1.1; contact and careers page check)";
+
+// Node's built-in fetch (undici) can throw an internal assertion when a server closes a TLS connection
+// mid-response. It belongs to one site's request, so log it and keep the other workers running.
+process.on("uncaughtException", (error) => {
+  console.log(`ignored uncaught error: ${error?.code || ""} ${error?.message || error}`);
+});
 
 const pool = new pg.Pool({
   host: "db.kctelquqpkuzaduinqgy.supabase.co",
@@ -79,7 +88,7 @@ async function fetchHtml(url) {
   const response = await fetch(url, {
     redirect: "follow",
     headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml", "accept-language": "nl,en;q=0.8" },
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const type = response.headers.get("content-type") || "";
   if (!response.ok || !type.includes("html")) {
@@ -246,9 +255,11 @@ function withDeadline(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
-const where = recheck
-  ? "website_url ~* '^https?://'"
-  : "website_url ~* '^https?://' and pages_checked_at is null";
+const where = statuses.length
+  ? `website_url ~* '^https?://' and contact_form in (${statuses.map((value) => `'${value}'`).join(", ")})`
+  : recheck
+    ? "website_url ~* '^https?://'"
+    : "website_url ~* '^https?://' and pages_checked_at is null";
 const { rows: countRows } = await pool.query(`select count(*)::int as total from companies where ${where}`);
 const todo = limit > 0 ? Math.min(limit, countRows[0].total) : countRows[0].total;
 console.log(`${new Date().toISOString()} checking ${todo} websites with ${concurrency} workers`);
@@ -291,12 +302,16 @@ async function worker() {
     const found =
       (await withDeadline(
         discover(row.website_url).catch(() => null),
-        60_000,
+        Math.max(60_000, timeoutMs * 6),
       )) ?? { contact_url: null, recruitment_url: null, contact_form: "unreachable", site_description: null, email: null };
     try {
       await pool.query(
         `update companies
-         set contact_url = $2, recruitment_url = $3, contact_form = $4, site_description = $5,
+         -- A site that is down right now keeps the pages found on an earlier visit.
+         set contact_url = case when $4 = 'unreachable' then coalesce(contact_url, $2) else $2 end,
+             recruitment_url = case when $4 = 'unreachable' then coalesce(recruitment_url, $3) else $3 end,
+             contact_form = $4,
+             site_description = coalesce($5, site_description),
              email = coalesce(email, $6), pages_checked_at = now()
          where id = $1`,
         [row.id, found.contact_url, found.recruitment_url, found.contact_form, found.site_description, found.email],

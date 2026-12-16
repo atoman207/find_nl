@@ -23,8 +23,11 @@ export function getPool() {
       database: "postgres",
       password,
       ssl: { rejectUnauthorized: false },
-      max: serverless ? 1 : 5,
-      idleTimeoutMillis: serverless ? 5_000 : 20_000,
+      // The directory page runs its queries in parallel, so a few connections save whole round trips.
+      max: serverless ? 3 : 10,
+      // Opening a TLS connection to the database costs several round trips: keep idle ones for a while.
+      idleTimeoutMillis: serverless ? 10_000 : 300_000,
+      keepAlive: true,
       connectionTimeoutMillis: 10_000,
     });
   }

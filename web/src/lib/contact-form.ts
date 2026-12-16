@@ -99,13 +99,22 @@ export type SendOutcome = {
 };
 
 const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 NLCompanyDirectory/1.0";
-const TIMEOUT_MS = 15_000;
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const TIMEOUT_MS = 12_000;
+const CONTACT_HINT = /(contact|kontakt|contacteer|contactformulier)/i;
+const SKIP_EXT = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|pdf|zip|woff2?|ico|mp4|xml)(\?|$)/i;
+const CONTACT_PATHS = ["/contact", "/nl/contact", "/contactformulier", "/over-ons/contact", "/en/contact", "/contact-us"];
 
 const SUCCESS_RE =
   /(bedankt|dank je|dank u|dankjewel|dankuwel|thank you|thanks for|thank-you|bedankt-voor|verzonden|is verstuurd|succesvol|successfully|has been sent|been received|in goede orde ontvangen|we nemen (zo )?(spoedig|snel|binnenkort)?\s*contact|wpcf7-mail-sent-ok|gform_confirmation_message|wpforms-confirmation|elementor-message-success|form-success|success-message)/i;
 const ERROR_RE =
   /(wpcf7-not-valid|wpcf7-validation-errors|gfield_error|validation_error|wpforms-error|has-error|field-error|is verplicht|verplicht veld|is required|required field|ongeldig|invalid e-?mail|niet correct ingevuld|please fill|vul .{0,30} in|er is een fout|something went wrong|an error occurred)/i;
+/** Questions that a person must answer to prove they are human ("Wat is 1 + 1?"). Treated like a CAPTCHA. */
+const ANTI_SPAM_RE =
+  /(anti-?spam|spamvraag|spam vraag|controlevraag|beveiligingsvraag|security question|bewijs .{0,30}mens|prove .{0,30}human|are you human|ben je een mens|vergelijking|som\b|rekensom|\bwat is \d+\s*[+x*-]\s*\d+|\bwhat is \d+\s*[+x*-]\s*\d+|\bhoeveel is\b|\d+\s*[+]\s*\d+\s*=)/i;
+/** Required fields that make a form a reservation or order form rather than a contact form. */
+const BOOKING_RE =
+  /(aantal personen|aantal gasten|number of (guests|people|persons)|\bpersonen\b|\bgasten\b|reserv|aankomst|vertrek|check-?in|check-?out|arrival|departure|huisdieren|tijdstip|\bdatum\b|\bdate\b|\btijd\b|\btime\b)/i;
 const CAPTCHA_RE =
   /(g-recaptcha|grecaptcha|recaptcha\/api|h-captcha|hcaptcha\.com|cf-turnstile|challenges\.cloudflare\.com\/turnstile|friendly-challenge|frc-captcha|data-sitekey|really-simple-captcha|wpcf7-captchar|name=["'][^"']*captcha)/i;
 
@@ -139,14 +148,15 @@ function assertWebUrl(url: string) {
   return parsed;
 }
 
-async function request(url: string, init: RequestInit & { cookies?: string } = {}): Promise<Page> {
+async function request(url: string, init: RequestInit & { cookies?: string; timeout?: number } = {}): Promise<Page> {
   assertWebUrl(url);
-  const headers = new Headers(init.headers);
+  const { cookies, timeout, ...rest } = init;
+  const headers = new Headers(rest.headers);
   headers.set("user-agent", USER_AGENT);
   if (!headers.has("accept")) headers.set("accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
   headers.set("accept-language", "nl-NL,nl;q=0.9,en;q=0.8");
-  if (init.cookies) headers.set("cookie", init.cookies);
-  const response = await fetch(url, { ...init, headers, redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (cookies) headers.set("cookie", cookies);
+  const response = await fetch(url, { ...rest, headers, redirect: "follow", signal: AbortSignal.timeout(timeout ?? TIMEOUT_MS) });
   const text = await response.text();
   return {
     url: response.url || url,
@@ -259,7 +269,7 @@ function readFields(form: HTMLElement, root: HTMLElement): FormField[] {
       .toLowerCase();
     const options =
       tag === "select"
-        ? control.querySelectorAll("option").map((option) => ({
+        ? [...control.querySelectorAll("option")].map((option) => ({
             value: option.getAttribute("value") ?? clean(option.textContent),
             label: clean(option.textContent),
           }))
@@ -289,13 +299,23 @@ function scoreForm(fields: FormField[], formHtml: string) {
   if (fields.some((field) => field.type === "password")) return -100;
   const visible = fields.filter((field) => !["hidden", "honeypot"].includes(field.kind));
   if (visible.length === 1 && /^(s|q|search|zoek)/i.test(visible[0].name)) return -100;
+  // Without a message field there is nowhere to put the message: not a contact form.
+  if (!fields.some((field) => field.kind === "message")) return -50;
   let score = 0;
-  if (fields.some((field) => field.kind === "message")) score += 6;
+  score += 6;
   if (fields.some((field) => field.kind === "email")) score += 3;
   if (fields.some((field) => ["fullName", "firstName", "lastName"].includes(field.kind))) score += 2;
   if (fields.some((field) => field.kind === "phone")) score += 1;
   if (/newsletter|nieuwsbrief|mailchimp|subscribe|aanmelden/i.test(formHtml) && !fields.some((f) => f.kind === "message")) score -= 5;
   if (/search|zoek/i.test(formHtml.slice(0, 300))) score -= 3;
+  // Reservation and booking forms would create a fake booking: never use them for a message.
+  const bookingFields = fields.filter(
+    (field) =>
+      field.required &&
+      !["message", "email", "phone", "fullName", "firstName", "lastName", "subject", "hidden", "honeypot"].includes(field.kind) &&
+      (BOOKING_RE.test(field.label) || BOOKING_RE.test(field.name) || ["date", "time", "datetime-local"].includes(field.type)),
+  );
+  if (bookingFields.length > 0) score -= 20;
   return score;
 }
 
@@ -324,7 +344,13 @@ export function findContactForm(html: string, pageUrl: string): FoundForm | null
   const actionAttr = form.getAttribute("action");
   const action = actionAttr && !actionAttr.startsWith("javascript") ? new URL(actionAttr, pageUrl).href : pageUrl;
   const method = (form.getAttribute("method") ?? "get").toUpperCase() === "POST" ? "POST" : "GET";
-  const captchaMatch = form.outerHTML.match(CAPTCHA_RE) ?? (/recaptcha|hcaptcha|turnstile/i.test(html) ? html.match(CAPTCHA_RE) : null);
+  const antiSpam = fields.find(
+    (field) => !["hidden", "honeypot", "message"].includes(field.kind) && field.tag === "input" && ANTI_SPAM_RE.test(field.label),
+  );
+  const captchaMatch =
+    form.outerHTML.match(CAPTCHA_RE) ??
+    (/recaptcha|hcaptcha|turnstile/i.test(html) ? html.match(CAPTCHA_RE) : null) ??
+    (antiSpam ? [`anti-spam question “${antiSpam.label.slice(0, 80)}”`] : null);
   const button = form.querySelector("button[name], input[type=submit][name]");
   return {
     pageUrl,
@@ -553,12 +579,101 @@ async function submit(form: FoundForm, values: [string, string][], cookies: stri
   });
 }
 
+function sameSite(left: URL, right: URL) {
+  const a = left.hostname.replace(/^www\./, "");
+  const b = right.hostname.replace(/^www\./, "");
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+}
+
+/** Contact links on a page, then the usual contact paths, skipping the page itself. */
+function contactTargets(html: string, pageUrl: string) {
+  let base: URL;
+  try {
+    base = new URL(pageUrl);
+  } catch {
+    return [];
+  }
+  const ranked: { href: string; points: number }[] = [];
+  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    let url: URL;
+    try {
+      url = new URL(match[1], pageUrl);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(url.protocol) || SKIP_EXT.test(url.pathname) || !sameSite(base, url)) continue;
+    let path = url.pathname;
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // Keep the encoded path.
+    }
+    const text = clean(match[2]);
+    if (!CONTACT_HINT.test(path) && !CONTACT_HINT.test(text)) continue;
+    url.hash = "";
+    ranked.push({ href: url.href, points: (CONTACT_HINT.test(path) ? 5 : 0) + (CONTACT_HINT.test(text) ? 3 : 0) });
+  }
+  ranked.sort((left, right) => right.points - left.points);
+  const seen = new Set<string>([pageUrl.replace(/\/$/, "")]);
+  const targets: string[] = [];
+  for (const href of [...ranked.map((item) => item.href), ...CONTACT_PATHS.map((path) => new URL(path, base.origin).href)]) {
+    const key = href.replace(/\/$/, "");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(href);
+    if (targets.length === 4) break;
+  }
+  // One-page sites keep the form on the home page.
+  const home = `${base.origin}/`;
+  if (!seen.has(home.replace(/\/$/, ""))) targets.push(home);
+  return targets;
+}
+
+function safeForm(page: Page) {
+  try {
+    return findContactForm(page.html, page.url);
+  } catch {
+    return null;
+  }
+}
+
+const TRANSIENT = /timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
+
+/** One retry for network hiccups and busy servers (HTTP 429, 502, 503, 504). */
+async function requestWithRetry(url: string) {
+  try {
+    const page = await request(url);
+    if (![429, 502, 503, 504].includes(page.status)) return page;
+  } catch (error) {
+    const text = error instanceof Error ? `${error.name} ${error.message} ${String((error as { cause?: { code?: string } }).cause?.code ?? "")}` : "";
+    if (!TRANSIENT.test(text)) throw error;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return request(url, { timeout: 20_000 });
+}
+
+/** Opens a page and, when the form is on a linked contact page or the home page, goes there. */
+async function resolveContactPage(url: string) {
+  const page = await requestWithRetry(url);
+  const form = page.status < 400 ? safeForm(page) : null;
+  if (form) return { page, form };
+  for (const target of contactTargets(page.status < 400 ? page.html : "", page.url || url)) {
+    try {
+      const next = await request(target, { timeout: 8_000 });
+      const found = next.status < 400 ? safeForm(next) : null;
+      if (found) return { page: next, form: found };
+    } catch {
+      // Try the next contact link.
+    }
+  }
+  return { page, form: null };
+}
+
 /** Loads a contact page and returns its form without sending anything. */
 export async function inspectContactPage(url: string) {
-  const page = await request(url);
-  if (page.status >= 400) return { page, form: null, error: `The contact page answered HTTP ${page.status}.` };
-  const form = findContactForm(page.html, page.url);
-  return { page, form, error: form ? null : "No contact form was found in the page's HTML." };
+  const { page, form } = await resolveContactPage(url);
+  if (!form && page.status >= 400) return { page, form: null, error: `The contact page answered HTTP ${page.status}.` };
+  return { page, form, error: form ? null : "No contact form was found on the website." };
 }
 
 function validateSender(sender: SenderDetails) {
@@ -578,7 +693,7 @@ export async function sendContactMessage(url: string, sender: SenderDetails, com
     const { page, form, error } = await inspectContactPage(url);
     base.formUrl = page.url;
     base.httpStatus = page.status;
-    if (!form) return { ...base, detail: error ?? "No contact form found." };
+    if (!form) return { ...base, detail: error ?? "No contact form was found on the website." };
     base.platform = form.platform;
     const { values, filled, missing } = fillForm(form, sender, companyName);
     base.filled = filled;
@@ -586,7 +701,12 @@ export async function sendContactMessage(url: string, sender: SenderDetails, com
       return { ...base, detail: `The form is protected by a CAPTCHA (${form.captcha}). Send this message by hand.` };
     }
     if (missing.length) {
-      return { ...base, detail: `Required fields could not be filled: ${missing.join(", ")}.` };
+      return {
+        ...base,
+        detail:
+          `This form requires fields your message details leave empty: ${missing.join(", ")}. ` +
+          "Fill them in under Message details (address, postcode, city…) and resend.",
+      };
     }
     const response = await submit(form, values, page.cookies);
     const result = readResult(response, page.url);

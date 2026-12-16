@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { clearOutboxSelection } from "@/components/outbox";
 
 /** Chooses how many companies the directory shows per page. */
 export function PageSizeSelect({ value, options }: { value: number; options: { size: number; href: string }[] }) {
@@ -13,7 +14,9 @@ export function PageSizeSelect({ value, options }: { value: number; options: { s
         value={value}
         onChange={(event) => {
           const option = options.find((item) => item.size === Number(event.target.value));
-          if (option) router.push(option.href);
+          if (!option || option.size === value) return;
+          clearOutboxSelection();
+          router.push(option.href);
         }}
       >
         {options.map((option) => (
