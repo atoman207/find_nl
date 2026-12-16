@@ -12,6 +12,7 @@ export async function GET(request: Request) {
       return NextResponse.json({
         companies: result.companies,
         total: result.total,
+        limit: result.limit,
         page: 1,
         pageSize: result.companies.length,
         pageCount: 1,

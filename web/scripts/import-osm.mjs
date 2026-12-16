@@ -279,11 +279,8 @@ function toCompany(element, province) {
     province,
     letter: sectionLetter(tags),
     industry_label: categoryLabel(tags),
-    // X, Facebook and Instagram are deliberately not read; null also clears links from earlier imports.
-    social_facebook: null,
-    social_instagram: null,
+    // X, Facebook and Instagram are deliberately not read.
     social_linkedin: socialUrl(first(tags, ["contact:linkedin", "linkedin"]), "https://www.linkedin.com/company/"),
-    social_x: null,
     social_youtube: socialUrl(first(tags, ["contact:youtube", "youtube"]), "https://www.youtube.com/"),
     wikidata: tags.wikidata ?? null,
     source: "openstreetmap",
@@ -393,14 +390,23 @@ async function main() {
     "industry_title",
     "industry_label",
     "social_linkedin",
-    "social_x",
-    "social_facebook",
-    "social_instagram",
     "social_youtube",
     "source",
     "source_url",
   ];
-  const updates = columns.filter((column) => column !== "external_id").map((column) => `${column} = excluded.${column}`);
+  // Regions and industries inferred by scripts/classify.mjs are kept when OpenStreetMap still has none.
+  const inferred = { region_key: "region", region_name: "region", industry_key: "industry", industry_title: "industry" };
+  const updates = columns
+    .filter((column) => column !== "external_id")
+    .map((column) => {
+      const kind = inferred[column];
+      if (!kind) return column === "email" ? "email = coalesce(excluded.email, companies.email)" : `${column} = excluded.${column}`;
+      return `${column} = case when excluded.${kind}_key is null and companies.${kind}_inferred then companies.${column} else excluded.${column} end`;
+    })
+    .concat([
+      "region_inferred = companies.region_inferred and excluded.region_key is null",
+      "industry_inferred = companies.industry_inferred and excluded.industry_key is null",
+    ]);
 
   try {
     await client.query("begin");

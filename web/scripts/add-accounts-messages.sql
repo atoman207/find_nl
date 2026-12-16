@@ -24,8 +24,14 @@ create table if not exists public.sender_profiles (
   email text not null default '',
   phone text not null default '',
   website text not null default '',
+  job_title text not null default '',
+  address text not null default '',
+  postcode text not null default '',
+  city text not null default '',
+  country text not null default '',
   subject text not null default '',
   message text not null default '',
+  additional text not null default '',
   updated_at timestamptz not null default now()
 );
 

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { CompanyLogo } from "@/components/company-logo";
+import { ContactFormBadge } from "@/components/contact-form-badge";
 import { SelectBox, type OutboxCompany } from "@/components/outbox";
 import { SentBadge } from "@/components/sent-badge";
 import { hostname, socialLinks } from "@/lib/format";
@@ -33,11 +34,16 @@ export function CompanyCard({ company, summary }: { company: Company; summary?: 
           <p className="mt-1 text-sm text-muted">
             {[company.city, company.region_name].filter(Boolean).join(" · ") || "Region not published"}
           </p>
-          <p className="text-sm text-muted">{company.industry_title || company.industry_label || "Industry not matched"}</p>
+          <p className="text-sm text-muted">
+            {[company.industry_title, company.category].filter(Boolean).join(" · ") || "Industry not matched"}
+          </p>
         </div>
         <SelectBox company={toOutboxCompany(company)} />
       </div>
-      <SentBadge summary={summary} companyId={company.id} />
+      <div className="flex flex-wrap items-center gap-2">
+        {company.website_url ? <ContactFormBadge status={company.contact_form} /> : null}
+        <SentBadge summary={summary} companyId={company.id} />
+      </div>
       <dl className="grid gap-2 text-sm">
         <div>
           <dt className="text-xs uppercase tracking-wide text-muted">Website</dt>
@@ -84,26 +90,24 @@ export function CompanyCard({ company, summary }: { company: Company; summary?: 
               ) : null}
               {company.recruitment_url ? (
                 <a href={company.recruitment_url} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
-                  Recruitment
+                  Careers
                 </a>
               ) : null}
             </dd>
           </div>
         ) : null}
-        <div>
-          <dt className="text-xs uppercase tracking-wide text-muted">Social</dt>
-          <dd className="flex flex-wrap gap-x-3 gap-y-1">
-            {links.length > 0 ? (
-              links.map(([label, href]) => (
+        {links.length > 0 ? (
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted">Social</dt>
+            <dd className="flex flex-wrap gap-x-3 gap-y-1">
+              {links.map(([label, href]) => (
                 <a key={label} href={href} target="_blank" rel="noreferrer" className="font-medium text-clay hover:underline">
                   {label}
                 </a>
-              ))
-            ) : (
-              <span className="text-muted">Not published</span>
-            )}
-          </dd>
-        </div>
+              ))}
+            </dd>
+          </div>
+        ) : null}
       </dl>
     </article>
   );

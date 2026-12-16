@@ -410,9 +410,6 @@ SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?youtube WHERE {
       company.province = extra.provinces[0] ?? provinceFromCity(company.city);
       company.social_linkedin = socialUrl(extra.linkedin, (handle) => `https://www.linkedin.com/company/${handle}`);
       // X, Facebook and Instagram are deliberately not looked up.
-      company.social_x = null;
-      company.social_facebook = null;
-      company.social_instagram = null;
       company.social_youtube = extra.youtube
         ? /^https?:\/\//i.test(extra.youtube)
           ? extra.youtube.slice(0, 500)
@@ -650,7 +647,7 @@ async function main() {
   const withEmail = companies.filter((company) => company.email).length;
   const withLogo = companies.filter((company) => company.logo_url).length;
   const withSocial = companies.filter((company) =>
-    [company.social_linkedin, company.social_x, company.social_facebook, company.social_instagram, company.social_youtube].some(Boolean),
+    [company.social_linkedin, company.social_youtube].some(Boolean),
   ).length;
   console.log(`profiles ${companies.length}, emails ${withEmail}, logos ${withLogo}, social ${withSocial}`);
   if (companies.length === 0) throw new Error("No public company profiles were found.");
@@ -673,7 +670,15 @@ async function main() {
         $7::int[], $8::int[], $9::int[], $10::int[], $11::int[], $12::int[],
         $13::int[], $14::int[], $15::int[], $16::int[], $17::int[],
         $18::text[], $19::text[], $20::text[], $21::text[]
-      )`,
+      )
+      on conflict (cbs_key) do update set
+        title = excluded.title, description = excluded.description, sbi_code = excluded.sbi_code,
+        section_letter = excluded.section_letter, level = excluded.level, company_count = excluded.company_count,
+        size_1 = excluded.size_1, size_2 = excluded.size_2, size_3_5 = excluded.size_3_5, size_5_10 = excluded.size_5_10,
+        size_10_20 = excluded.size_10_20, size_20_50 = excluded.size_20_50, size_50_100 = excluded.size_50_100,
+        size_100_plus = excluded.size_100_plus, natural_persons = excluded.natural_persons,
+        legal_persons = excluded.legal_persons, period = excluded.period, period_label = excluded.period_label,
+        period_status = excluded.period_status, sort_key = excluded.sort_key, updated_at = now()`,
       [
         "cbs_key",
         "title",
@@ -702,11 +707,16 @@ async function main() {
       client,
       `insert into public.regions (
         cbs_key, name, level, establishment_count, period, period_label, period_status, sort_key
-      ) select * from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[])`,
+      ) select * from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[])
+      on conflict (cbs_key) do update set
+        name = excluded.name, level = excluded.level, establishment_count = excluded.establishment_count,
+        period = excluded.period, period_label = excluded.period_label, period_status = excluded.period_status,
+        sort_key = excluded.sort_key, updated_at = now()`,
       ["cbs_key", "name", "level", "establishment_count", "period", "period_label", "period_status", "sort_key"].map((key) =>
         regions.map((row) => row[key]),
       ),
     );
+    await client.query("delete from public.region_industries");
     await insertUnnest(
       client,
       `insert into public.region_industries (region_key, industry_key, establishment_count, period)
@@ -717,13 +727,23 @@ async function main() {
       client,
       `insert into public.companies (
         external_id, name, logo_url, website_url, email, city, region_key, region_name,
-        industry_key, industry_title, industry_label, social_linkedin, social_x,
-        social_facebook, social_instagram, social_youtube, source, source_url
+        industry_key, industry_title, industry_label, social_linkedin, social_youtube, source, source_url
       ) select * from unnest(
         $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
-        $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[],
-        $16::text[], $17::text[], $18::text[]
-      )`,
+        $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[]
+      )
+      on conflict (external_id) do update set
+        name = excluded.name, logo_url = excluded.logo_url, website_url = excluded.website_url,
+        email = coalesce(excluded.email, companies.email), city = excluded.city,
+        region_key = case when excluded.region_key is null and companies.region_inferred then companies.region_key else excluded.region_key end,
+        region_name = case when excluded.region_key is null and companies.region_inferred then companies.region_name else excluded.region_name end,
+        region_inferred = companies.region_inferred and excluded.region_key is null,
+        industry_key = case when excluded.industry_key is null and companies.industry_inferred then companies.industry_key else excluded.industry_key end,
+        industry_title = case when excluded.industry_key is null and companies.industry_inferred then companies.industry_title else excluded.industry_title end,
+        industry_inferred = companies.industry_inferred and excluded.industry_key is null,
+        industry_label = excluded.industry_label, social_linkedin = excluded.social_linkedin,
+        social_youtube = excluded.social_youtube, source = excluded.source, source_url = excluded.source_url,
+        updated_at = now()`,
       [
         "external_id",
         "name",
@@ -737,14 +757,17 @@ async function main() {
         "industry_title",
         "industry_label",
         "social_linkedin",
-        "social_x",
-        "social_facebook",
-        "social_instagram",
         "social_youtube",
         "source",
         "source_url",
       ].map((key) => companies.map((row) => row[key] ?? null)),
     );
+    // Wikidata companies that are no longer in the source are removed; all other rows are kept.
+    const removed = await client.query(
+      "delete from public.companies where source = 'wikidata' and not (external_id = any($1::text[]))",
+      [companies.map((row) => row.external_id)],
+    );
+    console.log(`removed ${removed.rowCount} Wikidata companies that are no longer in the source`);
     await client.query("commit");
     try {
       await client.query("notify pgrst, 'reload schema'");

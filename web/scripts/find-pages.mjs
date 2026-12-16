@@ -1,21 +1,35 @@
+// Visits every company website once and stores:
+//   contact_url, recruitment_url (careers page), contact_form (form / captcha / none / no_page / unreachable),
+//   site_description (home page title + meta description) and, when missing, an email address from the contact page.
+// Resumable: only rows without pages_checked_at are visited unless --recheck is passed.
+//
+//   node --env-file=.env.local scripts/find-pages.mjs [--limit 100] [--concurrency 40] [--recheck]
 import pg from "pg";
+import { findContactForm } from "../src/lib/contact-form.ts";
 
-const limitArg = process.argv.indexOf("--limit");
-const limit = limitArg === -1 ? 0 : Number(process.argv[limitArg + 1]) || 0;
-const concurrency = 10;
+function arg(name, fallback) {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? fallback : process.argv[index + 1];
+}
+const limit = Number(arg("--limit", 0)) || 0;
+const concurrency = Number(arg("--concurrency", 40)) || 40;
+const recheck = process.argv.includes("--recheck");
 
-const CONTACT_RE = /(^|[^a-z])(contact|kontakt|contacteer|neem-contact)([^a-z]|$)/i;
-const JOB_RE = /(^|[^a-z])(careers?|jobs?|vacatures?|werken-bij|werkenbij|vacancies|recruitment|join-us|sollicit\w*)([^a-z]|$)/i;
-const SKIP_EXT = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|pdf|zip|woff2?|ico|mp4|webmanifest)(\?|$)/i;
+const CONTACT_RE = /(^|[^a-z])(contact|kontakt|contacteer|neem-contact|contactformulier)([^a-z]|$)/i;
+const JOB_RE = /(^|[^a-z])(careers?|jobs?|vacatures?|vacature|werken-bij|werkenbij|werken bij|vacancies|recruitment|join-us|sollicit\w*)([^a-z]|$)/i;
+const SKIP_EXT = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|pdf|zip|woff2?|ico|mp4|webmanifest|xml|docx?)(\?|$)/i;
 const SOFT_404 = /404|not found|niet gevonden|pagina niet|does not exist|page unavailable|pagina bestaat niet/i;
+const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i;
+const USER_AGENT = "Mozilla/5.0 (compatible; NLCompanyDirectory/1.1; contact and careers page check)";
 
-const client = new pg.Client({
+const pool = new pg.Pool({
   host: "db.kctelquqpkuzaduinqgy.supabase.co",
   port: 5432,
   user: "postgres",
   password: process.env.SUPABASE_DB_PASSWORD,
   database: "postgres",
   ssl: { rejectUnauthorized: false },
+  max: 6,
 });
 
 function pathOf(value) {
@@ -37,6 +51,9 @@ function decodeText(value) {
     .replace(/<[^>]+>/g, " ")
     .replace(/&amp;/g, "&")
     .replace(/&nbsp;/g, " ")
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -57,30 +74,45 @@ async function readHtml(response) {
 }
 
 async function fetchHtml(url) {
+  const parsed = new URL(url);
+  if (!/^https?:$/.test(parsed.protocol) || PRIVATE_HOST.test(parsed.hostname)) return null;
   const response = await fetch(url, {
     redirect: "follow",
-    headers: {
-      "user-agent": "NLCompanyDirectory/1.0 (public company directory; contact and careers pages)",
-      accept: "text/html,application/xhtml+xml",
-    },
-    signal: AbortSignal.timeout(8000),
+    headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml", "accept-language": "nl,en;q=0.8" },
+    signal: AbortSignal.timeout(9000),
   });
   const type = response.headers.get("content-type") || "";
-  if (!response.ok || !type.includes("html")) return null;
-  const html = await readHtml(response);
-  return { url: response.url, html };
+  if (!response.ok || !type.includes("html")) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  return { url: response.url, html: await readHtml(response) };
+}
+
+function titleOf(html) {
+  return decodeText(html.match(/<title[^>]*>([\s\S]{0,300}?)<\/title>/i)?.[1] || "");
 }
 
 function isSoft404(html) {
-  const title = html.match(/<title[^>]*>([^<]{0,240})/i)?.[1] || "";
-  return SOFT_404.test(title);
+  return SOFT_404.test(titleOf(html));
+}
+
+function describe(html) {
+  const meta = (name) =>
+    html.match(new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]*content=["']([^"']{0,500})`, "i"))?.[1] ||
+    html.match(new RegExp(`<meta[^>]+content=["']([^"']{0,500})["'][^>]*(?:name|property)=["']${name}["']`, "i"))?.[1] ||
+    "";
+  const parts = [titleOf(html), decodeText(meta("description") || meta("og:description"))].filter(Boolean);
+  const text = [...new Set(parts)].join(" — ");
+  return text ? text.slice(0, 600) : null;
 }
 
 function candidates(html, pageUrl, kind) {
   const wanted = kind === "contact" ? CONTACT_RE : JOB_RE;
   const other = kind === "contact" ? JOB_RE : CONTACT_RE;
   const found = [];
-  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+  const base = new URL(pageUrl);
+  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     let url;
     try {
       url = new URL(match[1], pageUrl);
@@ -88,13 +120,19 @@ function candidates(html, pageUrl, kind) {
       continue;
     }
     if (!/^https?:$/.test(url.protocol) || SKIP_EXT.test(url.pathname)) continue;
-    if (!sameSite(new URL(pageUrl), url)) continue;
-    const path = decodeURIComponent(url.pathname);
+    if (!sameSite(base, url)) continue;
+    let path = url.pathname;
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // keep the encoded path
+    }
     const text = decodeText(match[2] || "");
     if (other.test(path) && !wanted.test(path)) continue;
     if (!wanted.test(path) && !wanted.test(text)) continue;
     const depth = path.split("/").filter(Boolean).length;
     const points = (wanted.test(path) ? 5 : 0) + (wanted.test(text) ? 3 : 0) + Math.max(0, 4 - depth);
+    url.hash = "";
     found.push({ url: url.toString(), points });
   }
   found.sort((a, b) => b.points - a.points);
@@ -111,112 +149,179 @@ async function confirm(url, homeUrl) {
     const page = await fetchHtml(url);
     if (!page || isSoft404(page.html)) return null;
     if (pathOf(page.url) === pathOf(homeUrl) && pathOf(url) !== pathOf(homeUrl)) return null;
-    return page.url;
+    return page;
   } catch {
     return null;
   }
 }
 
-const CONTACT_PATHS = ["/contact", "/nl/contact", "/en/contact", "/over-ons/contact", "/contact-us"];
+const CONTACT_PATHS = ["/contact", "/nl/contact", "/contact-us", "/en/contact", "/over-ons/contact"];
 const JOB_PATHS = ["/vacatures", "/werken-bij", "/careers", "/jobs", "/nl/vacatures", "/nl/werken-bij", "/en/careers"];
 
 async function probe(origin, paths, kind, homeUrl) {
   const wanted = kind === "contact" ? CONTACT_RE : JOB_RE;
   for (const path of paths) {
-    const target = new URL(path, origin).toString();
     try {
-      const page = await fetchHtml(target);
+      const page = await fetchHtml(new URL(path, origin).toString());
       if (!page || isSoft404(page.html)) continue;
       if (pathOf(page.url) === pathOf(homeUrl)) continue;
-      const finalPath = pathOf(page.url);
-      const title = page.html.match(/<title[^>]*>([^<]{0,240})/i)?.[1] || "";
-      if (!wanted.test(finalPath) && !wanted.test(title)) continue;
-      return page.url;
+      if (!wanted.test(pathOf(page.url)) && !wanted.test(titleOf(page.html))) continue;
+      return page;
     } catch {
-      // Try the next public path.
+      // Try the next common path.
     }
   }
   return null;
 }
 
+function formStatus(page) {
+  try {
+    const form = findContactForm(page.html, page.url);
+    if (!form) return "none";
+    return form.captcha ? "captcha" : "form";
+  } catch {
+    return "none";
+  }
+}
+
+function emailOn(html, pageUrl) {
+  const host = new URL(pageUrl).hostname.replace(/^www\./, "");
+  const emails = [...html.matchAll(/mailto:([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/gi)].map((m) => m[1].toLowerCase());
+  const valid = emails.filter((email) => !/\.(png|jpe?g|gif|webp|svg)$/.test(email) && !/example\.|sentry|wixpress/.test(email));
+  return valid.find((email) => email.endsWith(`@${host}`) || host.endsWith(email.split("@")[1])) ?? valid[0] ?? null;
+}
+
 async function discover(website) {
-  let home;
+  let home = null;
   try {
     home = await fetchHtml(website);
   } catch {
     home = null;
   }
-  if (!home) return { contact_url: null, recruitment_url: null };
+  if (!home) {
+    return { contact_url: null, recruitment_url: null, contact_form: "unreachable", site_description: null, email: null };
+  }
   const origin = new URL(home.url).origin;
+
   let contact = null;
   for (const item of candidates(home.html, home.url, "contact")) {
     contact = await confirm(item.url, home.url);
     if (contact) break;
   }
+  if (!contact) contact = await probe(origin, CONTACT_PATHS, "contact", home.url);
+
   let recruitment = null;
   for (const item of candidates(home.html, home.url, "jobs")) {
     recruitment = await confirm(item.url, home.url);
     if (recruitment) break;
   }
-  if (!contact) contact = await probe(origin, CONTACT_PATHS, "contact", home.url);
   if (!recruitment) recruitment = await probe(origin, JOB_PATHS, "jobs", home.url);
-  return { contact_url: contact, recruitment_url: recruitment };
-}
 
-await client.connect();
-const { rows } = await client.query(
-  `select id, name, website_url
-   from companies
-   where website_url ~* '^https?://' and pages_checked_at is null
-   order by name
-   limit $1`,
-  [limit > 0 ? limit : 100000],
-);
-console.log(`Checking ${rows.length} companies`);
-
-let cursor = 0;
-let contacts = 0;
-let jobs = 0;
-let failures = 0;
-let updates = Promise.resolve();
-
-async function save(row, found) {
-  const run = updates.then(() =>
-    client.query(
-      `update companies
-       set contact_url = $2, recruitment_url = $3, pages_checked_at = now()
-       where id = $1`,
-      [row.id, found.contact_url, found.recruitment_url],
-    ),
-  );
-  updates = run.catch(() => {});
-  await run;
-}
-
-async function worker() {
-  while (cursor < rows.length) {
-    const index = cursor;
-    cursor += 1;
-    const row = rows[index];
-    let found = { contact_url: null, recruitment_url: null };
-    try {
-      found = await discover(row.website_url);
-    } catch {
-      failures += 1;
+  let contactUrl = contact?.url ?? null;
+  let status = contact ? formStatus(contact) : "no_page";
+  // One-page sites often have the contact form on the home page itself.
+  if (status === "no_page" || status === "none") {
+    const homeStatus = formStatus(home);
+    if (homeStatus !== "none") {
+      status = homeStatus;
+      if (!contactUrl) contactUrl = home.url;
     }
-    if (found.contact_url) contacts += 1;
-    if (found.recruitment_url) jobs += 1;
-    await save(row, found);
-    if ((index + 1) % 25 === 0 || index + 1 === rows.length || limit > 0) {
-      console.log(
-        `${index + 1}/${rows.length} contact=${contacts} recruitment=${jobs} failed=${failures} ${row.name}`,
+  }
+  return {
+    contact_url: contactUrl,
+    recruitment_url: recruitment?.url ?? null,
+    contact_form: status,
+    site_description: describe(home.html),
+    email: (contact && emailOn(contact.html, contact.url)) || emailOn(home.html, home.url),
+  };
+}
+
+function withDeadline(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const where = recheck
+  ? "website_url ~* '^https?://'"
+  : "website_url ~* '^https?://' and pages_checked_at is null";
+const { rows: countRows } = await pool.query(`select count(*)::int as total from companies where ${where}`);
+const todo = limit > 0 ? Math.min(limit, countRows[0].total) : countRows[0].total;
+console.log(`${new Date().toISOString()} checking ${todo} websites with ${concurrency} workers`);
+
+const stats = { done: 0, contact: 0, form: 0, captcha: 0, careers: 0, unreachable: 0 };
+const started = Date.now();
+let lastId = "00000000-0000-0000-0000-000000000000";
+let queue = [];
+let exhausted = false;
+let fetching = null;
+
+async function refill() {
+  if (exhausted) return;
+  const { rows } = await pool.query(
+    `select id, name, website_url from companies where ${where} and id > $1 order by id limit 1000`,
+    [lastId],
+  );
+  if (rows.length === 0) exhausted = true;
+  else lastId = rows[rows.length - 1].id;
+  queue.push(...rows);
+}
+
+async function next() {
+  while (queue.length === 0 && !exhausted) {
+    fetching ??= refill().finally(() => {
+      fetching = null;
+    });
+    await fetching;
+  }
+  return queue.shift() ?? null;
+}
+
+let claimed = 0;
+async function worker() {
+  for (;;) {
+    if (limit > 0 && claimed >= limit) return;
+    const row = await next();
+    if (!row) return;
+    claimed += 1;
+    const found =
+      (await withDeadline(
+        discover(row.website_url).catch(() => null),
+        60_000,
+      )) ?? { contact_url: null, recruitment_url: null, contact_form: "unreachable", site_description: null, email: null };
+    try {
+      await pool.query(
+        `update companies
+         set contact_url = $2, recruitment_url = $3, contact_form = $4, site_description = $5,
+             email = coalesce(email, $6), pages_checked_at = now()
+         where id = $1`,
+        [row.id, found.contact_url, found.recruitment_url, found.contact_form, found.site_description, found.email],
       );
-      if (limit > 0) console.log(`  ${found.contact_url || "–"} | ${found.recruitment_url || "–"}`);
+    } catch (error) {
+      console.log(`save failed for ${row.name}: ${error.message}`);
+    }
+    stats.done += 1;
+    if (found.contact_url) stats.contact += 1;
+    if (found.contact_form === "form") stats.form += 1;
+    if (found.contact_form === "captcha") stats.captcha += 1;
+    if (found.recruitment_url) stats.careers += 1;
+    if (found.contact_form === "unreachable") stats.unreachable += 1;
+    if (stats.done % 250 === 0 || stats.done === todo || limit > 0) {
+      const rate = stats.done / ((Date.now() - started) / 1000);
+      const left = Math.max(0, todo - stats.done) / Math.max(rate, 0.01);
+      console.log(
+        `${stats.done}/${todo} contact=${stats.contact} form=${stats.form} captcha=${stats.captcha} careers=${stats.careers}` +
+          ` unreachable=${stats.unreachable} ${rate.toFixed(1)}/s ~${Math.round(left / 60)} min left`,
+      );
+      if (limit > 0) console.log(`  ${row.name}: ${found.contact_form} ${found.contact_url || "–"} | ${found.recruitment_url || "–"}`);
     }
   }
 }
 
-await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, () => worker()));
-await updates;
-console.log(`Done. contact=${contacts} recruitment=${jobs} failed=${failures} checked=${rows.length}`);
-await client.end();
+await Promise.all(Array.from({ length: concurrency }, () => worker()));
+console.log(`${new Date().toISOString()} done`, stats);
+await pool.end();

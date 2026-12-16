@@ -13,8 +13,15 @@ export type SenderDetails = {
   email: string;
   phone: string;
   website: string;
+  jobTitle: string;
+  address: string;
+  postcode: string;
+  city: string;
+  country: string;
   subject: string;
   message: string;
+  /** Extra details appended to the message, and used when a form asks for anything further. */
+  additional: string;
 };
 
 export const EMPTY_SENDER: SenderDetails = {
@@ -24,8 +31,14 @@ export const EMPTY_SENDER: SenderDetails = {
   email: "",
   phone: "",
   website: "",
+  jobTitle: "",
+  address: "",
+  postcode: "",
+  city: "",
+  country: "",
   subject: "",
   message: "",
+  additional: "",
 };
 
 export type FieldKind =
@@ -38,6 +51,7 @@ export type FieldKind =
   | "website"
   | "subject"
   | "message"
+  | "jobTitle"
   | "address"
   | "postcode"
   | "city"
@@ -211,6 +225,7 @@ function classify(control: HTMLElement, tag: FormField["tag"], type: string, hin
   if (/^(your-)?(message|bericht|vraag)$|\[(message|bericht)\]$/.test(control.getAttribute("name")?.toLowerCase() ?? "")) {
     return "message";
   }
+  if (/functie|job.?title|jobtitel|beroep|uw functie|position/.test(hint)) return "jobTitle";
   if (type === "url" || /website|homepage|\burl\b/.test(hint)) return "website";
   if (/postcode|zip|postal/.test(hint)) return "postcode";
   if (/woonplaats|\bplaats\b|\bcity\b|\bstad\b|\btown\b/.test(hint)) return "city";
@@ -338,6 +353,14 @@ export function personalise(text: string, companyName: string) {
   return text.replace(/\{\s*(company|bedrijf)\s*\}/gi, companyName);
 }
 
+/** The message body, with any extra details the sender registered appended. */
+export function composedMessage(sender: SenderDetails, companyName: string) {
+  const body = personalise(sender.message ?? "", companyName).trim();
+  const extra = personalise(sender.additional ?? "", companyName).trim();
+  if (!extra) return body;
+  return body ? `${body}\n\n${extra}` : extra;
+}
+
 /** Decides what goes into each field. Returns the values and the fields that could not be filled. */
 export function fillForm(form: FoundForm, sender: SenderDetails, companyName: string) {
   const fullName = [sender.firstName, sender.lastName].filter(Boolean).join(" ");
@@ -379,22 +402,37 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
         value = sender.phone;
         break;
       case "website":
-        value = sender.website;
+        value = sender.website ?? "";
+        break;
+      case "jobTitle":
+        value = sender.jobTitle ?? "";
+        break;
+      case "address":
+        value = sender.address ?? "";
+        break;
+      case "postcode":
+        value = sender.postcode ?? "";
+        break;
+      case "city":
+        value = sender.city ?? "";
         break;
       case "subject":
         value =
           field.tag === "select"
             ? pickOption(field, ["algemeen", "general", "informatie", "information", "overig", "other", "vraag", "contact"])
-            : personalise(sender.subject, companyName);
+            : personalise(sender.subject ?? "", companyName);
         break;
       case "message":
-        value = personalise(sender.message, companyName);
+        value = composedMessage(sender, companyName);
         break;
       case "salutation":
         value = field.tag === "select" || field.type === "radio" ? (field.required ? pickOption(field, []) || field.value : null) : null;
         break;
       case "country":
-        value = field.tag === "select" ? pickOption(field, ["nederland", "netherlands", "nl"]) : "Nederland";
+        value =
+          field.tag === "select"
+            ? pickOption(field, [sender.country, "nederland", "netherlands", "nl"].filter((item): item is string => Boolean(item)))
+            : sender.country || "Nederland";
         break;
       case "consent":
         value = field.value || "1";
@@ -403,6 +441,13 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
         value = field.required ? field.value || "1" : null;
         break;
       default:
+        if (
+          (sender.additional ?? "").trim() &&
+          /opmerking|remark|extra|toelichting|additional|aanvull|notes|comment/.test(`${field.name} ${field.label}`.toLowerCase())
+        ) {
+          value = personalise(sender.additional, companyName);
+          break;
+        }
         if (field.type === "radio") {
           if (field.required && !radioDone.has(field.name)) value = field.value;
         } else if (field.tag === "select") {

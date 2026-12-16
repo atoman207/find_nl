@@ -1,4 +1,4 @@
-import type { Company } from "@/lib/types";
+import type { Company, ContactFormStatus, Reach } from "@/lib/types";
 
 const numberFormat = new Intl.NumberFormat("nl-NL");
 
@@ -28,15 +28,39 @@ export function hostname(url: string | null) {
   }
 }
 
-export function socialLinks(company: Pick<
-  Company,
-  "social_linkedin" | "social_x" | "social_facebook" | "social_instagram" | "social_youtube"
->) {
+/** LinkedIn and YouTube only: X, Facebook and Instagram are not collected. */
+export function socialLinks(company: Pick<Company, "social_linkedin" | "social_youtube">) {
   return [
     ["LinkedIn", company.social_linkedin],
     ["YouTube", company.social_youtube],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
 }
+
+export const REACH_OPTIONS: { value: Reach; label: string }[] = [
+  { value: "", label: "All companies" },
+  { value: "form", label: "Can be messaged automatically" },
+  { value: "contact", label: "Has a contact page" },
+  { value: "new", label: "Contact page, not contacted yet" },
+  { value: "careers", label: "Has a careers page" },
+  { value: "checked", label: "Website checked" },
+];
+
+export const CONTACT_FORM_LABEL: Record<ContactFormStatus, string> = {
+  form: "Automatic form",
+  captcha: "Form with CAPTCHA",
+  none: "No form on page",
+  no_page: "No contact page",
+  unreachable: "Site unreachable",
+};
+
+/** Tone for the contact form badge: ok (sent automatically), warn (needs a manual step), idle. */
+export const CONTACT_FORM_TONE: Record<ContactFormStatus, "ok" | "warn" | "idle"> = {
+  form: "ok",
+  captcha: "warn",
+  none: "idle",
+  no_page: "idle",
+  unreachable: "idle",
+};
 
 /** Companies per page in the directory unless the user picks another size. */
 export const DEFAULT_PAGE_SIZE = 24;
@@ -55,11 +79,11 @@ export function parseCompanyQuery(
   defaults?: { pageSize?: number },
 ) {
   const sortValue = readParam(input, "sort");
-  const sort = sortValue === "industry" || sortValue === "region" ? sortValue : "name";
+  const sort = sortValue === "industry" || sortValue === "region" || sortValue === "city" ? sortValue : "name";
   const view = readParam(input, "view") === "list" ? "list" : "card";
   const page = Math.max(1, Number.parseInt(readParam(input, "page"), 10) || 1);
-  const branch = Math.max(1, Number.parseInt(readParam(input, "branch"), 10) || 1);
-  const searched = readParam(input, "searched") === "1";
+  const reachValue = readParam(input, "reach") || (readParam(input, "searched") === "1" ? "checked" : "");
+  const reach = REACH_OPTIONS.some((option) => option.value === reachValue) ? (reachValue as Reach) : "";
   const requestedSize = Number.parseInt(readParam(input, "pageSize"), 10) || defaults?.pageSize || 24;
   const regionValue = readParam(input, "region");
   const industryValue = readParam(input, "industry");
@@ -67,10 +91,11 @@ export function parseCompanyQuery(
     q: readParam(input, "q").trim().slice(0, 80),
     region: /^[A-Za-z0-9]+$/.test(regionValue) ? regionValue : "",
     industry: /^[A-Za-z0-9]+$/.test(industryValue) ? industryValue : "",
-    sort: sort as "name" | "industry" | "region",
+    category: readParam(input, "category").trim().slice(0, 80),
+    city: readParam(input, "city").trim().slice(0, 80),
+    reach,
+    sort: sort as "name" | "industry" | "region" | "city",
     view: view as "card" | "list",
-    branch,
-    searched,
     page,
     pageSize: Math.min(1000, Math.max(1, requestedSize)),
     all: readParam(input, "all") === "1",
@@ -81,10 +106,11 @@ export function directoryHref(query: {
   q?: string;
   region?: string;
   industry?: string;
+  category?: string;
+  city?: string;
+  reach?: Reach;
   sort?: string;
   view?: string;
-  branch?: number;
-  searched?: boolean;
   page?: number;
   pageSize?: number;
 }) {
@@ -92,10 +118,11 @@ export function directoryHref(query: {
   if (query.q) params.set("q", query.q);
   if (query.region) params.set("region", query.region);
   if (query.industry) params.set("industry", query.industry);
+  if (query.category) params.set("category", query.category);
+  if (query.city) params.set("city", query.city);
+  if (query.reach) params.set("reach", query.reach);
   if (query.sort && query.sort !== "name") params.set("sort", query.sort);
   if (query.view === "list") params.set("view", "list");
-  if (query.searched) params.set("searched", "1");
-  if (query.branch && query.branch > 1) params.set("branch", String(query.branch));
   if (query.pageSize && query.pageSize !== DEFAULT_PAGE_SIZE) params.set("pageSize", String(query.pageSize));
   if (query.page && query.page > 1) params.set("page", String(query.page));
   const value = params.toString();

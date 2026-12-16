@@ -7,11 +7,14 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "import": "node --env-file=.env.local scripts/import-data.mjs && node --env-file=.env.local scripts/import-osm.mjs",
+    "import": "node --env-file=.env.local scripts/import-data.mjs && node --env-file=.env.local scripts/import-osm.mjs && node --env-file=.env.local scripts/classify.mjs",
     "import:osm": "node --env-file=.env.local scripts/import-osm.mjs",
     "db:accounts": "node --env-file=.env.local scripts/apply-sql.mjs scripts/add-accounts-messages.sql && node --env-file=.env.local scripts/seed-users.mjs",
     "survey:forms": "node --env-file=.env.local scripts/survey-forms.mjs --limit 100",
-    "test:forms": "node scripts/test-contact-form.mjs"
+    "test:forms": "node scripts/test-contact-form.mjs",
+    "pages:find": "node --env-file=.env.local scripts/find-pages.mjs",
+    "classify": "node --env-file=.env.local scripts/classify.mjs",
+    "db:classification": "node --env-file=.env.local scripts/apply-sql.mjs scripts/add-classification.sql"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

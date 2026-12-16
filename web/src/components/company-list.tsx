@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { toOutboxCompany } from "@/components/company-card";
+import { CompanyLogo } from "@/components/company-logo";
+import { ContactFormBadge } from "@/components/contact-form-badge";
 import { SelectBox } from "@/components/outbox";
 import { SentBadge } from "@/components/sent-badge";
 import { hostname } from "@/lib/format";
@@ -29,8 +31,8 @@ export function CompanyList({ companies, summaries }: { companies: Company[]; su
             <th>Industry</th>
             <th>Website</th>
             <th>Email</th>
-            <th>Contact</th>
-            <th>Recruitment</th>
+            <th>Contact page</th>
+            <th>Careers</th>
             <th>Message</th>
           </tr>
         </thead>
@@ -41,12 +43,18 @@ export function CompanyList({ companies, summaries }: { companies: Company[]; su
                 <SelectBox company={toOutboxCompany(company)} />
               </td>
               <td className="font-semibold">
-                <Link href={`/bedrijf/${company.id}`} className="hover:text-accent">
-                  {company.name}
-                </Link>
+                <div className="flex items-center gap-2">
+                  <CompanyLogo name={company.name} logoUrl={company.logo_url} website={company.website_url} size="sm" />
+                  <Link href={`/bedrijf/${company.id}`} className="hover:text-accent">
+                    {company.name}
+                  </Link>
+                </div>
               </td>
               <td>{[company.city, company.region_name].filter(Boolean).join(" · ") || "–"}</td>
-              <td>{company.industry_title || company.industry_label || "–"}</td>
+              <td>
+                {company.industry_title || "–"}
+                {company.category ? <span className="block text-xs text-muted">{company.category}</span> : null}
+              </td>
               <td>
                 <PageLink href={company.website_url} label={hostname(company.website_url) || "Website"} />
               </td>
@@ -60,10 +68,13 @@ export function CompanyList({ companies, summaries }: { companies: Company[]; su
                 )}
               </td>
               <td>
-                <PageLink href={company.contact_url} label="Contact" />
+                <div className="flex flex-col items-start gap-1">
+                  <PageLink href={company.contact_url} label="Contact" />
+                  {company.website_url ? <ContactFormBadge status={company.contact_form} /> : null}
+                </div>
               </td>
               <td>
-                <PageLink href={company.recruitment_url} label="Recruitment" />
+                <PageLink href={company.recruitment_url} label="Careers" />
               </td>
               <td>
                 {summaries?.get(company.external_id) ? (

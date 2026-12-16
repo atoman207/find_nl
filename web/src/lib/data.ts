@@ -1,12 +1,15 @@
 import { getPool } from "@/lib/db";
-import type { Company, CompanyQuery, Industry, ProfileCounts, Region, RegionIndustry } from "@/lib/types";
+import type { Company, CompanyQuery, Industry, ProfileCounts, Reach, Region } from "@/lib/types";
 
 const COMPANY_COLUMNS = `id, external_id, name, logo_url, website_url, email, phone, street_address, postcode, city,
-  region_key, region_name, industry_key, industry_title, industry_label, social_linkedin, social_x, social_facebook,
-  social_instagram, social_youtube, contact_url, recruitment_url, source, source_url`;
+  region_key, region_name, region_inferred, industry_key, industry_title, industry_label, industry_inferred, category,
+  social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source, source_url`;
 
 /** Filter value for companies whose region or industry could not be matched. */
 export const UNMATCHED = "none";
+
+/** "Select all results" stops here: larger selections should be narrowed with the filters first. */
+export const MAX_SELECT_ALL = 5000;
 
 /** CBS landsdelen, by the provinces they contain. */
 const LANDSDEEL_PROVINCES: Record<string, string[]> = {
@@ -16,16 +19,23 @@ const LANDSDEEL_PROVINCES: Record<string, string[]> = {
   LD04: ["PV30", "PV31"],
 };
 
-type Catalog = {
-  sections: Industry[];
-  totalBusinesses: Industry | null;
-  regions: Region[];
-  regionIndustries: RegionIndustry[];
-  branchCount: number;
+const DELIVERED_SQL = `exists (
+  select 1 from message_sends m
+  where m.company_external_id = companies.external_id and m.status in ('sent', 'unconfirmed', 'manual')
+)`;
+
+/** SQL for each reach filter. Fixed strings only: the value is matched against this list, never interpolated. */
+const REACH_SQL: Record<Exclude<Reach, "">, string> = {
+  checked: "pages_checked_at is not null",
+  contact: "contact_url is not null",
+  form: "contact_form = 'form'",
+  careers: "recruitment_url is not null",
+  new: `contact_url is not null and not ${DELIVERED_SQL}`,
 };
 
-// Only the CBS statistics are cached: they change once per import. Company counts are always read live,
-// so every number on screen matches the rows in the companies table.
+type Catalog = { sections: Industry[]; regions: Region[] };
+
+// Region and industry names change only on import.
 let catalogCache: { at: number; data: Catalog } | null = null;
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 
@@ -36,46 +46,13 @@ function likePattern(value: string) {
 export async function getDirectoryCatalog() {
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.data;
   const pool = getPool();
-  const [sections, totalBusinesses, regions, regionIndustries, branchCount] = await Promise.all([
-    pool.query<Industry>("select * from industries where level = 'section' order by sort_key"),
-    pool.query<Industry>("select * from industries where cbs_key = 'T001081'"),
-    pool.query<Region>("select * from regions order by sort_key"),
-    pool.query<RegionIndustry>("select * from region_industries"),
-    pool.query<{ total: number }>("select count(*)::int as total from industries where level <> 'aggregate'"),
+  const [sections, regions] = await Promise.all([
+    pool.query<Industry>("select * from industries where level = 'section' and section_letter not in ('T') order by sort_key"),
+    pool.query<Region>("select * from regions where level in ('landsdeel', 'province') order by sort_key"),
   ]);
-
-  const data: Catalog = {
-    sections: sections.rows,
-    totalBusinesses: totalBusinesses.rows[0] ?? null,
-    regions: regions.rows,
-    regionIndustries: regionIndustries.rows,
-    branchCount: branchCount.rows[0]?.total ?? 0,
-  };
+  const data: Catalog = { sections: sections.rows, regions: regions.rows };
   catalogCache = { at: Date.now(), data };
   return data;
-}
-
-export async function listBranches(page: number, pageSize = 40) {
-  const from = (page - 1) * pageSize;
-  const { rows } = await getPool().query<
-    Pick<Industry, "cbs_key" | "title" | "sbi_code" | "company_count" | "natural_persons" | "legal_persons"> & {
-      total_count: number;
-    }
-  >(
-    `select cbs_key, title, sbi_code, company_count, natural_persons, legal_persons,
-            count(*) over()::int as total_count
-     from industries
-     where level <> 'aggregate'
-     order by sort_key
-     offset $1 limit $2`,
-    [from, pageSize],
-  );
-  return {
-    rows,
-    total: rows[0]?.total_count ?? 0,
-    page,
-    pageSize,
-  };
 }
 
 /** Province keys a region filter stands for: null means no region filter. */
@@ -84,47 +61,59 @@ function regionKeys(region: string) {
   return LANDSDEEL_PROVINCES[region] ?? [region];
 }
 
-function companyFilters(query: Pick<CompanyQuery, "q" | "region" | "industry" | "searched">) {
+type FilterInput = Pick<CompanyQuery, "q" | "region" | "industry" | "category" | "city" | "reach">;
+
+function companyFilters(query: FilterInput) {
   const keys = query.region === UNMATCHED ? null : regionKeys(query.region);
+  const reach = query.reach ? REACH_SQL[query.reach] : null;
   return {
-    text: `($1::text = '' or name ilike $2 escape '\\')
+    text: `($1::text = '' or name ilike $2 escape '\\' or site_description ilike $2 escape '\\')
       and ($3::boolean is not true or region_key is null)
       and ($4::text[] is null or region_key = any($4::text[]))
       and ($5::text = '' or ($5 = '${UNMATCHED}' and industry_key is null) or industry_key = $5)
-      and ($6::boolean is not true or pages_checked_at is not null)`,
+      and ($6::text = '' or category = $6)
+      and ($7::text = '' or lower(city) = lower($7))
+      ${reach ? `and ${reach}` : ""}`,
     values: [
       query.q,
       query.q ? likePattern(query.q) : "",
       query.region === UNMATCHED,
       keys,
       query.industry,
-      query.searched === true,
-    ],
+      query.category,
+      query.city,
+    ] as unknown[],
   };
 }
 
 export async function getSearchCoverage() {
   const { rows } = await getPool().query<{
     total: number;
-    searched: number;
+    websites: number;
+    checked: number;
     contacts: number;
-    recruitment: number;
+    forms: number;
+    captcha: number;
+    careers: number;
   }>(
     `select count(*)::int as total,
-            count(*) filter (where pages_checked_at is not null)::int as searched,
+            count(*) filter (where website_url is not null and website_url <> '')::int as websites,
+            count(*) filter (where pages_checked_at is not null)::int as checked,
             count(*) filter (where contact_url is not null)::int as contacts,
-            count(*) filter (where recruitment_url is not null)::int as recruitment
+            count(*) filter (where contact_form = 'form')::int as forms,
+            count(*) filter (where contact_form = 'captcha')::int as captcha,
+            count(*) filter (where recruitment_url is not null)::int as careers
      from companies`,
   );
   return rows[0];
 }
 
 /**
- * Live company counts for the category chips, under the same text and "searched" filters as the listing,
- * so that the count on a chip equals the total shown after selecting it.
+ * Live company counts for the region and industry chips, under the same name, category, city and reach filters
+ * as the listing, so that the count on a chip equals the total shown after selecting it.
  */
-export async function getProfileCounts(query: Pick<CompanyQuery, "q" | "searched"> = { q: "", searched: false }) {
-  const filters = companyFilters({ q: query.q, searched: query.searched, region: "", industry: "" });
+export async function getProfileCounts(query: Omit<FilterInput, "region" | "industry">) {
+  const filters = companyFilters({ ...query, region: "", industry: "" });
   const { rows } = await getPool().query<{ region_key: string | null; industry_key: string | null; total: number }>(
     `select region_key, industry_key, count(*)::int as total
      from companies
@@ -146,18 +135,50 @@ export async function getProfileCounts(query: Pick<CompanyQuery, "q" | "searched
   return { total, count } satisfies ProfileCounts;
 }
 
+/** The most common categories within the current region, industry, city and reach filters. */
+export async function listCategories(query: FilterInput, limit = 120) {
+  const filters = companyFilters({ ...query, category: "" });
+  const { rows } = await getPool().query<{ category: string; total: number }>(
+    `select category, count(*)::int as total
+     from companies
+     where ${filters.text} and category is not null
+     group by category
+     order by total desc, category
+     limit ${Math.max(1, Math.min(500, limit))}`,
+    filters.values,
+  );
+  return rows;
+}
+
+/** The cities with the most companies within the current region, industry, category and reach filters. */
+export async function listCities(query: FilterInput, limit = 400) {
+  const filters = companyFilters({ ...query, city: "" });
+  const { rows } = await getPool().query<{ city: string; total: number }>(
+    `select min(city) as city, count(*)::int as total
+     from companies
+     where ${filters.text} and city is not null
+     group by lower(city)
+     order by total desc
+     limit ${Math.max(1, Math.min(2000, limit))}`,
+    filters.values,
+  );
+  return rows;
+}
+
 export async function listCompanies(query: CompanyQuery) {
   const filters = companyFilters(query);
   const from = (query.page - 1) * query.pageSize;
+  const n = filters.values.length;
   const { rows } = await getPool().query<Company & { total_count: number }>(
     `select ${COMPANY_COLUMNS}, count(*) over()::int as total_count
      from companies
      where ${filters.text}
      order by
-       case when $7 = 'industry' then industry_title end asc nulls last,
-       case when $7 = 'region' then region_name end asc nulls last,
+       case when $${n + 1} = 'industry' then industry_title end asc nulls last,
+       case when $${n + 1} = 'region' then region_name end asc nulls last,
+       case when $${n + 1} = 'city' then lower(city) end asc nulls last,
        name asc, id asc
-     offset $8 limit $9`,
+     offset $${n + 2} limit $${n + 3}`,
     [...filters.values, query.sort, from, query.pageSize],
   );
   if (rows.length === 0) {
@@ -168,47 +189,34 @@ export async function listCompanies(query: CompanyQuery) {
     return { companies: [] as Company[], total: count.rows[0]?.total ?? 0, page: query.page, pageSize: query.pageSize };
   }
   const total = rows[0].total_count;
-  const companies = rows.map((row) => {
-    const { total_count: _total, ...company } = row;
+  const companies: Company[] = rows.map(({ total_count, ...company }) => {
+    void total_count;
     return company;
   });
   return { companies, total, page: query.page, pageSize: query.pageSize };
 }
 
+export type SelectableCompany = Pick<Company, "id" | "name" | "contact_url" | "website_url" | "email" | "contact_form">;
+
+/** Every company matching the filters, up to MAX_SELECT_ALL, with only what the outbox needs. */
 export async function listAllCompanies(query: CompanyQuery) {
   const filters = companyFilters(query);
-  const { rows } = await getPool().query<Company>(
-    `select ${COMPANY_COLUMNS}
-     from companies
-     where ${filters.text}
-     order by name asc, id asc`,
-    filters.values,
-  );
-  return { companies: rows, total: rows.length };
+  const [{ rows }, count] = await Promise.all([
+    getPool().query<SelectableCompany>(
+      `select id, name, contact_url, website_url, email, contact_form
+       from companies
+       where ${filters.text}
+       order by name asc, id asc
+       limit ${MAX_SELECT_ALL}`,
+      filters.values,
+    ),
+    getPool().query<{ total: number }>(`select count(*)::int as total from companies where ${filters.text}`, filters.values),
+  ]);
+  return { companies: rows, total: count.rows[0]?.total ?? rows.length, limit: MAX_SELECT_ALL };
 }
 
 export async function getCompany(id: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
   const { rows } = await getPool().query<Company>(`select ${COMPANY_COLUMNS} from companies where id = $1`, [id]);
   return rows[0] ?? null;
-}
-
-export async function listIndustries() {
-  const { rows } = await getPool().query<Industry>("select * from industries order by sort_key");
-  return rows;
-}
-
-export async function listRegions() {
-  const { rows } = await getPool().query<Region>("select * from regions order by sort_key");
-  return rows;
-}
-
-export async function listRegionIndustries() {
-  const { rows } = await getPool().query<RegionIndustry>("select * from region_industries");
-  return rows;
-}
-
-export async function profileCounts() {
-  const { total } = await getProfileCounts();
-  return { total };
 }

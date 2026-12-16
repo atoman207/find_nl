@@ -462,6 +462,12 @@ body {
   background: white;
 }
 
+.logo-frame.logo-sm {
+  height: 2.25rem;
+  width: 2.25rem;
+  border-radius: 0.55rem;
+}
+
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
@@ -478,7 +484,8 @@ select:focus-visible {
   color: var(--muted);
 }
 
-.header-link:hover {
+.header-link:hover,
+.header-link[aria-current="page"] {
   color: var(--foreground);
 }
 

@@ -30,12 +30,9 @@ const SEND_COLUMNS = `m.id::text, m.batch_id::text, m.company_external_id, m.com
   m.user_id::text, m.user_email, m.user_name, m.status, m.detail, m.sender, m.filled, m.form_url, m.platform,
   m.http_status, m.created_at`;
 
-export async function getSenderProfile(userId: string): Promise<SenderDetails> {
-  const { rows } = await getPool().query<Record<string, string>>(
-    `select first_name, last_name, company, email, phone, website, subject, message from sender_profiles where user_id = $1`,
-    [userId],
-  );
-  const row = rows[0];
+type SenderRow = Record<string, string> & { user_id?: string };
+
+function senderFromRow(row: SenderRow | undefined): SenderDetails {
   if (!row) return { ...EMPTY_SENDER };
   return {
     firstName: row.first_name,
@@ -44,18 +41,65 @@ export async function getSenderProfile(userId: string): Promise<SenderDetails> {
     email: row.email,
     phone: row.phone,
     website: row.website,
+    jobTitle: row.job_title ?? "",
+    address: row.address ?? "",
+    postcode: row.postcode ?? "",
+    city: row.city ?? "",
+    country: row.country ?? "",
     subject: row.subject,
     message: row.message,
+    additional: row.additional ?? "",
   };
+}
+
+const SENDER_COLUMNS = `user_id::text, first_name, last_name, company, email, phone, website, job_title, address, postcode, city, country,
+            subject, message, additional`;
+
+export async function getSenderProfile(userId: string): Promise<SenderDetails> {
+  const { rows } = await getPool().query<SenderRow>(`select ${SENDER_COLUMNS} from sender_profiles where user_id = $1`, [userId]);
+  return senderFromRow(rows[0]);
+}
+
+export async function getSenderProfiles(userIds: string[]): Promise<Map<string, SenderDetails>> {
+  const profiles = new Map(userIds.map((id) => [id, { ...EMPTY_SENDER }]));
+  if (userIds.length === 0) return profiles;
+  const { rows } = await getPool().query<SenderRow>(
+    `select ${SENDER_COLUMNS} from sender_profiles where user_id = any($1::uuid[])`,
+    [userIds],
+  );
+  for (const row of rows) {
+    if (row.user_id) profiles.set(row.user_id, senderFromRow(row));
+  }
+  return profiles;
 }
 
 export async function saveSenderProfile(userId: string, sender: SenderDetails) {
   await getPool().query(
-    `insert into sender_profiles (user_id, first_name, last_name, company, email, phone, website, subject, message, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+    `insert into sender_profiles (
+       user_id, first_name, last_name, company, email, phone, website, job_title, address, postcode, city, country,
+       subject, message, additional, updated_at
+     )
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
      on conflict (user_id) do update set first_name = $2, last_name = $3, company = $4, email = $5, phone = $6,
-       website = $7, subject = $8, message = $9, updated_at = now()`,
-    [userId, sender.firstName, sender.lastName, sender.company, sender.email, sender.phone, sender.website, sender.subject, sender.message],
+       website = $7, job_title = $8, address = $9, postcode = $10, city = $11, country = $12,
+       subject = $13, message = $14, additional = $15, updated_at = now()`,
+    [
+      userId,
+      sender.firstName,
+      sender.lastName,
+      sender.company,
+      sender.email,
+      sender.phone,
+      sender.website,
+      sender.jobTitle,
+      sender.address,
+      sender.postcode,
+      sender.city,
+      sender.country,
+      sender.subject,
+      sender.message,
+      sender.additional,
+    ],
   );
 }
 

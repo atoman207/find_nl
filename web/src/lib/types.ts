@@ -49,31 +49,41 @@ export type Company = {
   industry_title: string | null;
   industry_label: string | null;
   social_linkedin: string | null;
-  social_x: string | null;
-  social_facebook: string | null;
-  social_instagram: string | null;
   social_youtube: string | null;
   contact_url: string | null;
+  /** Careers page on the company site. */
   recruitment_url: string | null;
+  contact_form: ContactFormStatus | null;
+  category: string | null;
+  site_description: string | null;
+  region_inferred: boolean;
+  industry_inferred: boolean;
   source: string;
   source_url: string | null;
 };
+
+/** Result of checking a company's contact page (scripts/find-pages.mjs). */
+export type ContactFormStatus = "form" | "captcha" | "none" | "no_page" | "unreachable";
+
+/** Directory filter on how a company can be reached. */
+export type Reach = "" | "checked" | "contact" | "form" | "careers" | "new";
 
 export type CompanyQuery = {
   q: string;
   region: string;
   industry: string;
-  sort: "name" | "industry" | "region";
+  category: string;
+  city: string;
+  reach: Reach;
+  sort: "name" | "industry" | "region" | "city";
   view: "card" | "list";
-  branch: number;
-  searched: boolean;
   page: number;
   pageSize: number;
   all: boolean;
 };
 
 export type ProfileCounts = {
-  /** Companies matching the text and "searched" filters, across all regions and industries. */
+  /** Companies matching the other filters, across all regions and industries. */
   total: number;
   /** Companies in a region (province, landsdeel, NL01 or "none") and industry ("" for all, or "none"). */
   count: (region: string, industry: string) => number;

@@ -1,15 +1,21 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, sessionUserId } from "@/lib/auth";
 
+function continueWithPath(request: NextRequest) {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-pathname", request.nextUrl.pathname);
+  return NextResponse.next({ request: { headers: requestHeaders } });
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const loggedIn = sessionUserId(request.cookies.get(SESSION_COOKIE)?.value) !== null;
 
-  if (pathname === "/logout") return NextResponse.next();
+  if (pathname === "/logout") return continueWithPath(request);
 
   if (pathname === "/login") {
     if (loggedIn) return NextResponse.redirect(new URL("/", request.url));
-    return NextResponse.next();
+    return continueWithPath(request);
   }
 
   if (!loggedIn) {
@@ -17,7 +23,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
-  return NextResponse.next();
+  return continueWithPath(request);
 }
 
 export const config = {

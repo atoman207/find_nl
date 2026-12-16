@@ -2,6 +2,10 @@ import pg from "pg";
 
 const globalForPg = globalThis as unknown as { directoryPool?: pg.Pool };
 
+const PROJECT_REF = "kctelquqpkuzaduinqgy";
+/** Direct host is IPv6-only, so Vercel (IPv4) uses the session pooler instead. */
+const POOLER_HOST = "aws-1-eu-west-1.pooler.supabase.com";
+
 export function getPool() {
   if (typeof window !== "undefined") {
     throw new Error("Database access is server-only.");
@@ -9,16 +13,19 @@ export function getPool() {
   const password = process.env.SUPABASE_DB_PASSWORD;
   if (!password) throw new Error("SUPABASE_DB_PASSWORD is not set.");
   if (!globalForPg.directoryPool) {
+    const serverless = Boolean(process.env.VERCEL);
+    const host = process.env.SUPABASE_DB_HOST || (serverless ? POOLER_HOST : `db.${PROJECT_REF}.supabase.co`);
+    const pooled = host.includes("pooler.supabase.com");
     globalForPg.directoryPool = new pg.Pool({
-      host: "db.kctelquqpkuzaduinqgy.supabase.co",
-      port: 5432,
-      user: "postgres",
+      host,
+      port: Number(process.env.SUPABASE_DB_PORT || 5432),
+      user: process.env.SUPABASE_DB_USER || (pooled ? `postgres.${PROJECT_REF}` : "postgres"),
       database: "postgres",
       password,
       ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 20_000,
-      connectionTimeoutMillis: 8_000,
+      max: serverless ? 1 : 5,
+      idleTimeoutMillis: serverless ? 5_000 : 20_000,
+      connectionTimeoutMillis: 10_000,
     });
   }
   return globalForPg.directoryPool;

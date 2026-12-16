@@ -3,11 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { saveTemplate } from "@/app/messages/actions";
+import { templateProblems } from "@/lib/message-template";
 import type { SenderDetails } from "@/lib/contact-form";
 import { STATUS_LABEL, STATUS_TONE, dateTimeFormat, personalise, type AnyStatus } from "@/lib/send-status";
 
 /* ------------------------------------------------------------------ state */
+
+/** Mirrors MAX_SELECT_ALL in lib/data.ts (that module is server-only). */
+const MAX_SELECT_ALL = 5000;
 
 export type OutboxCompany = {
   id: string;
@@ -143,16 +146,20 @@ export function SelectionBar({
   const { selected, setMany, clear, openSend } = useOutbox();
   const [loadingAll, setLoadingAll] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const onPage = pageCompanies.filter((company) => selected.has(company.id)).length;
   const pageAll = pageCompanies.length > 0 && onPage === pageCompanies.length;
 
   async function selectAllResults() {
     setLoadingAll(true);
     setError("");
+    setNotice("");
     try {
       const response = await fetch(allHref);
       const data = (await response.json()) as {
         companies?: { id: string; name: string; contact_url: string | null; website_url: string | null; email: string | null }[];
+        total?: number;
+        limit?: number;
         error?: string;
       };
       if (!response.ok || !data.companies) throw new Error(data.error ?? "Could not load the companies.");
@@ -166,6 +173,12 @@ export function SelectionBar({
         })),
         true,
       );
+      if (data.total && data.total > data.companies.length) {
+        setNotice(
+          `Selected the first ${data.companies.length.toLocaleString("nl-NL")} of ${data.total.toLocaleString("nl-NL")}. ` +
+            "Narrow the search by region, industry, category or city to select the rest.",
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -188,7 +201,11 @@ export function SelectionBar({
       </label>
       {total > pageCompanies.length ? (
         <button type="button" className="link-button" onClick={selectAllResults} disabled={loadingAll}>
-          {loadingAll ? "Selecting…" : `Select all ${total.toLocaleString("nl-NL")} results`}
+          {loadingAll
+            ? "Selecting…"
+            : total > MAX_SELECT_ALL
+              ? `Select first ${MAX_SELECT_ALL.toLocaleString("nl-NL")} of ${total.toLocaleString("nl-NL")} results`
+              : `Select all ${total.toLocaleString("nl-NL")} results`}
         </button>
       ) : null}
       <span className="selection-count">
@@ -200,6 +217,7 @@ export function SelectionBar({
         </button>
       ) : null}
       {error ? <span className="form-error">{error}</span> : null}
+      {notice ? <span className="text-sm text-muted">{notice}</span> : null}
       <button type="button" className="btn ml-auto" disabled={selected.size === 0} onClick={() => openSend()}>
         Send message{selected.size > 0 ? ` (${selected.size.toLocaleString("nl-NL")})` : ""}
       </button>
@@ -214,121 +232,6 @@ export function SendOneButton({ company }: { company: OutboxCompany }) {
     <button type="button" className="btn" onClick={() => openSend([company])}>
       Send message
     </button>
-  );
-}
-
-/* ------------------------------------------------------------------ template */
-
-const TEMPLATE_FIELDS: { key: keyof SenderDetails; label: string; type?: string; autoComplete?: string; wide?: boolean }[] = [
-  { key: "firstName", label: "First name", autoComplete: "given-name" },
-  { key: "lastName", label: "Last name", autoComplete: "family-name" },
-  { key: "company", label: "Your company", autoComplete: "organization" },
-  { key: "email", label: "Email", type: "email", autoComplete: "email" },
-  { key: "phone", label: "Phone number", type: "tel", autoComplete: "tel" },
-  { key: "website", label: "Website", type: "url", autoComplete: "url" },
-  { key: "subject", label: "Subject", wide: true },
-];
-
-export function templateProblems(template: SenderDetails) {
-  const problems: string[] = [];
-  if (!template.firstName.trim() && !template.lastName.trim()) problems.push("your name");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(template.email.trim())) problems.push("an email address");
-  if (!template.message.trim()) problems.push("a message");
-  return problems;
-}
-
-export function TemplatePanel() {
-  const { template, setTemplate } = useOutbox();
-  const [draft, setDraft] = useState(template);
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(template);
-  const problems = templateProblems(template);
-
-  async function save() {
-    setSaving(true);
-    setStatus(null);
-    try {
-      const result = await saveTemplate(draft);
-      if (result.ok) {
-        setTemplate(result.template);
-        setDraft(result.template);
-        setStatus({ ok: true, text: "Saved." });
-      } else {
-        setStatus({ ok: false, text: result.error });
-      }
-    } catch {
-      setStatus({ ok: false, text: "Could not save. Try again." });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <details className="panel template-panel" open={problems.length > 0} id="message-template">
-      <summary>
-        <span>
-          <span className="text-xl font-semibold">Your message</span>
-          <span className="block text-sm text-muted">
-            {problems.length > 0
-              ? `Before sending, add ${problems.join(", ")}.`
-              : `From ${[template.firstName, template.lastName].filter(Boolean).join(" ")} <${template.email}>${template.subject ? ` · “${template.subject}”` : ""}`}
-          </span>
-        </span>
-        <span className="text-sm font-medium text-accent">Edit</span>
-      </summary>
-      <form
-        className="template-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
-        <p className="text-sm text-muted">
-          These are the fields contact forms ask for most (from a check of 100 company contact pages: email 100%, message 97%,
-          phone 74%, name 100%, company 44%, subject 38%). Write <code>{"{company}"}</code> in the subject or message to insert
-          each company&apos;s name.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {TEMPLATE_FIELDS.map((field) => (
-            <div key={field.key} className={`flex flex-col gap-1 ${field.wide ? "sm:col-span-2 lg:col-span-3" : ""}`}>
-              <label htmlFor={`tpl-${field.key}`} className="text-sm font-semibold">
-                {field.label}
-                {["firstName", "email"].includes(field.key) ? <span className="text-clay"> *</span> : null}
-              </label>
-              <input
-                id={`tpl-${field.key}`}
-                type={field.type ?? "text"}
-                autoComplete={field.autoComplete}
-                value={draft[field.key]}
-                onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
-                className="field"
-              />
-            </div>
-          ))}
-          <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-            <label htmlFor="tpl-message" className="text-sm font-semibold">
-              Message<span className="text-clay"> *</span>
-            </label>
-            <textarea
-              id="tpl-message"
-              rows={7}
-              value={draft.message}
-              onChange={(event) => setDraft({ ...draft, message: event.target.value })}
-              className="field textarea"
-              placeholder={"Beste {company},\n\n…"}
-            />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" className="btn" disabled={saving || !dirty}>
-            {saving ? "Saving…" : "Save message"}
-          </button>
-          {dirty ? <span className="text-sm text-clay">Unsaved changes</span> : null}
-          {status ? <span className={status.ok ? "form-ok" : "form-error"}>{status.text}</span> : null}
-        </div>
-      </form>
-    </details>
   );
 }
 
@@ -535,7 +438,7 @@ function SendDialog({
           <div className="flex flex-col gap-4">
             {problems.length > 0 ? (
               <p className="notice notice-bad">
-                Your message is not ready: add {problems.join(", ")} under “Your message” first, then save it.
+                Your message is not ready: add {problems.join(", ")} on the <Link href="/users">Users</Link> page, then save it.
               </p>
             ) : (
               <div className="message-preview">

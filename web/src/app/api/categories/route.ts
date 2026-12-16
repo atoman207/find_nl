@@ -1,21 +1,18 @@
 import { NextResponse } from "next/server";
-import { listIndustries, listRegionIndustries, listRegions, profileCounts } from "@/lib/data";
+import { getDirectoryCatalog, listCategories } from "@/lib/data";
+import { parseCompanyQuery } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+/** Regions, industries and the categories within the given filters (?region=PV28&industry=354200…). */
+export async function GET(request: Request) {
+  const query = parseCompanyQuery(new URL(request.url).searchParams);
   try {
-    const [industries, regions, regionIndustries, counts] = await Promise.all([
-      listIndustries(),
-      listRegions(),
-      listRegionIndustries(),
-      profileCounts(),
-    ]);
+    const [catalog, categories] = await Promise.all([getDirectoryCatalog(), listCategories(query)]);
     return NextResponse.json({
-      industries,
-      regions,
-      regionIndustries,
-      profileCount: counts.total,
+      regions: catalog.regions.map(({ cbs_key, name, level }) => ({ key: cbs_key, name, level })),
+      industries: catalog.sections.map(({ cbs_key, title, section_letter }) => ({ key: cbs_key, title, letter: section_letter })),
+      categories,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not retrieve categories.";

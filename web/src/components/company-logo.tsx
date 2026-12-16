@@ -7,10 +7,12 @@ export function CompanyLogo({
   name,
   logoUrl,
   website,
+  size = "md",
 }: {
   name: string;
   logoUrl: string | null;
   website: string | null;
+  size?: "sm" | "md";
 }) {
   const [sourceIndex, setSourceIndex] = useState(0);
   const host = hostname(website);
@@ -21,23 +23,25 @@ export function CompanyLogo({
   ].filter((value): value is string => Boolean(value));
   const src = sources[sourceIndex];
   const initial = name.trim().charAt(0).toUpperCase() || "?";
+  const frame = size === "sm" ? "logo-frame logo-sm" : "logo-frame";
+  const imageClass = size === "sm" ? "h-7 w-7 object-contain" : "h-10 w-10 object-contain";
 
   if (!src) {
     return (
-      <span className="logo-frame bg-accent-soft text-lg font-semibold text-accent">
+      <span className={`${frame} bg-accent-soft font-semibold text-accent ${size === "sm" ? "text-sm" : "text-lg"}`}>
         {initial}
       </span>
     );
   }
 
   return (
-    <span className="logo-frame">
+    <span className={frame}>
       {/* Company logos come from Wikidata or the site's public icon. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={src}
         alt=""
-        className="h-10 w-10 object-contain"
+        className={imageClass}
         onError={() => setSourceIndex((current) => current + 1)}
       />
     </span>

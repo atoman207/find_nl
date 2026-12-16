@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { toOutboxCompany } from "@/components/company-card";
 import { CompanyLogo } from "@/components/company-logo";
+import { ContactFormBadge } from "@/components/contact-form-badge";
 import { OutboxProvider, SendOneButton } from "@/components/outbox";
 import { trackActivity } from "@/lib/activity";
 import { getCompany } from "@/lib/data";
@@ -42,7 +43,20 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
           <p className="mt-1 text-muted">
             {[company.city, company.region_name].filter(Boolean).join(" · ") || "Region not published"}
           </p>
-          <p className="text-muted">{company.industry_title || company.industry_label || "Industry not matched"}</p>
+          <p className="text-muted">
+            {[company.industry_title, company.category].filter(Boolean).join(" · ") || "Industry not matched"}
+          </p>
+          {company.region_inferred || company.industry_inferred ? (
+            <p className="text-xs text-muted">
+              {[
+                company.region_inferred ? "province derived from the city or postcode" : null,
+                company.industry_inferred ? "industry derived from the name and website" : null,
+              ]
+                .filter(Boolean)
+                .join("; ")
+                .replace(/^./, (letter) => letter.toUpperCase())}
+            </p>
+          ) : null}
         </div>
         <SendOneButton company={toOutboxCompany(company)} />
       </div>
@@ -80,25 +94,28 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
         </div>
         <div>
           <dt className="text-xs uppercase tracking-wide text-muted">Contact page</dt>
-          <dd className="mt-1">
+          <dd className="mt-1 flex flex-wrap items-center gap-2">
             {company.contact_url ? (
               <a href={company.contact_url} target="_blank" rel="noreferrer" className="font-medium text-accent">
                 {pageLabel(company.contact_url)}
               </a>
             ) : (
-              "Not published"
+              <span>{company.contact_form ? "Not found" : "Not checked yet"}</span>
             )}
+            {company.website_url ? <ContactFormBadge status={company.contact_form} /> : null}
           </dd>
         </div>
         <div>
-          <dt className="text-xs uppercase tracking-wide text-muted">Recruitment page</dt>
+          <dt className="text-xs uppercase tracking-wide text-muted">Careers page</dt>
           <dd className="mt-1">
             {company.recruitment_url ? (
               <a href={company.recruitment_url} target="_blank" rel="noreferrer" className="font-medium text-accent">
                 {pageLabel(company.recruitment_url)}
               </a>
+            ) : company.contact_form ? (
+              "Not found"
             ) : (
-              "Not published"
+              "Not checked yet"
             )}
           </dd>
         </div>
@@ -114,18 +131,24 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
             )}
           </dd>
         </div>
-        <div>
-          <dt className="text-xs uppercase tracking-wide text-muted">Social</dt>
-          <dd className="mt-1 flex flex-wrap gap-3">
-            {links.length > 0
-              ? links.map(([label, href]) => (
-                  <a key={label} href={href} target="_blank" rel="noreferrer" className="font-medium text-clay">
-                    {label}
-                  </a>
-                ))
-              : "Not published"}
-          </dd>
-        </div>
+        {links.length > 0 ? (
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted">Social</dt>
+            <dd className="mt-1 flex flex-wrap gap-3">
+              {links.map(([label, href]) => (
+                <a key={label} href={href} target="_blank" rel="noreferrer" className="font-medium text-clay">
+                  {label}
+                </a>
+              ))}
+            </dd>
+          </div>
+        ) : null}
+        {company.site_description ? (
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted">About (from the website)</dt>
+            <dd className="mt-1 text-muted">{company.site_description}</dd>
+          </div>
+        ) : null}
       </dl>
 
       <section id="messages" className="flex flex-col gap-3">

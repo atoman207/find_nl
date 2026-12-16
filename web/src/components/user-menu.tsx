@@ -58,6 +58,9 @@ export function UserMenu({
           <Link href="/account/settings" role="menuitem" onClick={close}>
             Profile settings
           </Link>
+          <Link href="/users" role="menuitem" onClick={close}>
+            Users
+          </Link>
           <Link href="/messages" role="menuitem" onClick={close}>
             Sent messages
           </Link>
