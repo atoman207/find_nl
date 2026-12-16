@@ -39,6 +39,9 @@ export type Company = {
   logo_url: string | null;
   website_url: string | null;
   email: string | null;
+  phone: string | null;
+  street_address: string | null;
+  postcode: string | null;
   city: string | null;
   region_key: string | null;
   region_name: string | null;
@@ -67,4 +70,11 @@ export type CompanyQuery = {
   page: number;
   pageSize: number;
   all: boolean;
+};
+
+export type ProfileCounts = {
+  /** Companies matching the text and "searched" filters, across all regions and industries. */
+  total: number;
+  /** Companies in a region (province, landsdeel, NL01 or "none") and industry ("" for all, or "none"). */
+  count: (region: string, industry: string) => number;
 };

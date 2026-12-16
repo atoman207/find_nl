@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { logout } from "@/app/login/actions";
-import { USER_EMAIL, USER_NAME } from "@/lib/auth";
+import { Avatar } from "@/components/avatar";
 import { listActivities, recordActivity } from "@/lib/activity";
+import { requireUser } from "@/lib/users";
 
 export const metadata: Metadata = { title: "My page · Netherlands companies" };
 
@@ -11,23 +13,37 @@ const timeFormat = new Intl.DateTimeFormat("en-GB", {
 });
 
 export default async function AccountPage() {
-  await recordActivity("Opened My page");
-  const activities = await listActivities();
+  const user = await requireUser();
+  await recordActivity(user, "Opened My page");
+  const activities = await listActivities(user.id);
 
   return (
     <main className="page-shell account-shell">
       <section className="panel account-card">
-        <img src="/logo.svg" alt="" width={48} height={48} className="brand-logo account-logo" />
+        <Avatar name={user.username} src={user.avatarUrl} size={56} />
         <div>
           <h1>My page</h1>
-          <p className="account-name">{USER_NAME}</p>
-          <p className="text-sm text-muted">{USER_EMAIL}</p>
+          <p className="account-name">
+            {user.username}
+            {user.role === "admin" ? <span className="role-badge">Administrator</span> : null}
+          </p>
+          <p className="text-sm text-muted">{user.email}</p>
         </div>
-        <form action={logout}>
-          <button type="submit" className="btn-ghost">
-            Log out
-          </button>
-        </form>
+        <div className="account-actions">
+          <Link href="/account/settings" className="btn-ghost inline-flex items-center">
+            Profile settings
+          </Link>
+          {user.role === "admin" ? (
+            <Link href="/admin/users" className="btn-ghost inline-flex items-center">
+              Manage users
+            </Link>
+          ) : null}
+          <form action={logout}>
+            <button type="submit" className="btn-ghost">
+              Log out
+            </button>
+          </form>
+        </div>
       </section>
 
       <section className="flex flex-col gap-3">

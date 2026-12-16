@@ -1,9 +1,22 @@
 import Link from "next/link";
 import { CompanyLogo } from "@/components/company-logo";
+import { SelectBox, type OutboxCompany } from "@/components/outbox";
+import { SentBadge } from "@/components/sent-badge";
 import { hostname, socialLinks } from "@/lib/format";
+import type { SendSummary } from "@/lib/messages";
 import type { Company } from "@/lib/types";
 
-export function CompanyCard({ company }: { company: Company }) {
+export function toOutboxCompany(company: Company): OutboxCompany {
+  return {
+    id: company.id,
+    name: company.name,
+    contactUrl: company.contact_url,
+    websiteUrl: company.website_url,
+    email: company.email,
+  };
+}
+
+export function CompanyCard({ company, summary }: { company: Company; summary?: SendSummary }) {
   const links = socialLinks(company);
   const site = hostname(company.website_url);
 
@@ -11,7 +24,7 @@ export function CompanyCard({ company }: { company: Company }) {
     <article className="panel flex h-full flex-col gap-4 p-4">
       <div className="flex items-start gap-3">
         <CompanyLogo name={company.name} logoUrl={company.logo_url} website={company.website_url} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 className="text-lg font-semibold leading-6 tracking-tight">
             <Link href={`/bedrijf/${company.id}`} className="hover:text-accent">
               {company.name}
@@ -22,7 +35,9 @@ export function CompanyCard({ company }: { company: Company }) {
           </p>
           <p className="text-sm text-muted">{company.industry_title || company.industry_label || "Industry not matched"}</p>
         </div>
+        <SelectBox company={toOutboxCompany(company)} />
       </div>
+      <SentBadge summary={summary} companyId={company.id} />
       <dl className="grid gap-2 text-sm">
         <div>
           <dt className="text-xs uppercase tracking-wide text-muted">Website</dt>
@@ -48,6 +63,16 @@ export function CompanyCard({ company }: { company: Company }) {
             )}
           </dd>
         </div>
+        {company.phone ? (
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted">Phone</dt>
+            <dd>
+              <a href={`tel:${company.phone.replace(/[^+\d]/g, "")}`} className="font-medium text-accent hover:underline">
+                {company.phone}
+              </a>
+            </dd>
+          </div>
+        ) : null}
         {company.contact_url || company.recruitment_url ? (
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted">Pages</dt>

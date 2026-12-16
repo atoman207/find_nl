@@ -34,12 +34,13 @@ export function socialLinks(company: Pick<
 >) {
   return [
     ["LinkedIn", company.social_linkedin],
-    ["X", company.social_x],
-    ["Facebook", company.social_facebook],
-    ["Instagram", company.social_instagram],
     ["YouTube", company.social_youtube],
   ].filter((entry): entry is [string, string] => Boolean(entry[1]));
 }
+
+/** Companies per page in the directory unless the user picks another size. */
+export const DEFAULT_PAGE_SIZE = 24;
+export const PAGE_SIZES = [12, 24, 48, 96, 200];
 
 type QueryInput = URLSearchParams | Record<string, string | string[] | undefined>;
 
@@ -85,6 +86,7 @@ export function directoryHref(query: {
   branch?: number;
   searched?: boolean;
   page?: number;
+  pageSize?: number;
 }) {
   const params = new URLSearchParams();
   if (query.q) params.set("q", query.q);
@@ -94,6 +96,7 @@ export function directoryHref(query: {
   if (query.view === "list") params.set("view", "list");
   if (query.searched) params.set("searched", "1");
   if (query.branch && query.branch > 1) params.set("branch", String(query.branch));
+  if (query.pageSize && query.pageSize !== DEFAULT_PAGE_SIZE) params.set("pageSize", String(query.pageSize));
   if (query.page && query.page > 1) params.set("page", String(query.page));
   const value = params.toString();
   return value ? `/?${value}` : "/";

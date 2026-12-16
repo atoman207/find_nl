@@ -355,16 +355,13 @@ LIMIT 400 OFFSET ${offset}`;
     const batch = ids.slice(index, index + 50);
     const values = batch.map((id) => `wd:${id}`).join(" ");
     const query = `
-SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?twitter ?facebook ?instagram ?youtube WHERE {
+SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?youtube WHERE {
   VALUES ?item { ${values} }
   OPTIONAL { ?item wdt:P154 ?logo }
   OPTIONAL { ?item wdt:P968 ?email }
   OPTIONAL { ?item wdt:P452 ?industry }
   OPTIONAL { ?item wdt:P159 ?city }
   OPTIONAL { ?item wdt:P4264 ?linkedin }
-  OPTIONAL { ?item wdt:P2002 ?twitter }
-  OPTIONAL { ?item wdt:P2013 ?facebook }
-  OPTIONAL { ?item wdt:P2003 ?instagram }
   OPTIONAL { ?item wdt:P2397 ?youtube }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "nl,en". }
 }`;
@@ -387,9 +384,6 @@ SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?twitter ?facebook
         cities: [],
         provinces: [],
         linkedin: null,
-        twitter: null,
-        facebook: null,
-        instagram: null,
         youtube: null,
       };
       const email = validEmail(bindingValue(row, "email"));
@@ -403,9 +397,6 @@ SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?twitter ?facebook
       if (city && !current.cities.includes(city)) current.cities.push(city);
       if (province && !current.provinces.includes(province)) current.provinces.push(province);
       current.linkedin ||= bindingValue(row, "linkedin");
-      current.twitter ||= bindingValue(row, "twitter");
-      current.facebook ||= bindingValue(row, "facebook");
-      current.instagram ||= bindingValue(row, "instagram");
       current.youtube ||= bindingValue(row, "youtube");
       grouped.set(id, current);
     }
@@ -418,9 +409,10 @@ SELECT ?item ?logo ?email ?industryLabel ?cityLabel ?linkedin ?twitter ?facebook
       company.city = (extra.cities[0] ?? "").slice(0, 120) || null;
       company.province = extra.provinces[0] ?? provinceFromCity(company.city);
       company.social_linkedin = socialUrl(extra.linkedin, (handle) => `https://www.linkedin.com/company/${handle}`);
-      company.social_x = socialUrl(extra.twitter, (handle) => `https://x.com/${handle}`);
-      company.social_facebook = socialUrl(extra.facebook, (handle) => `https://www.facebook.com/${handle}`);
-      company.social_instagram = socialUrl(extra.instagram, (handle) => `https://www.instagram.com/${handle}`);
+      // X, Facebook and Instagram are deliberately not looked up.
+      company.social_x = null;
+      company.social_facebook = null;
+      company.social_instagram = null;
       company.social_youtube = extra.youtube
         ? /^https?:\/\//i.test(extra.youtube)
           ? extra.youtube.slice(0, 500)

@@ -7,11 +7,16 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "import": "node --env-file=.env.local scripts/import-data.mjs"
+    "import": "node --env-file=.env.local scripts/import-data.mjs && node --env-file=.env.local scripts/import-osm.mjs",
+    "import:osm": "node --env-file=.env.local scripts/import-osm.mjs",
+    "db:accounts": "node --env-file=.env.local scripts/apply-sql.mjs scripts/add-accounts-messages.sql && node --env-file=.env.local scripts/seed-users.mjs",
+    "survey:forms": "node --env-file=.env.local scripts/survey-forms.mjs --limit 100",
+    "test:forms": "node scripts/test-contact-form.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "next": "16.5.1",
+    "node-html-parser": "^9.0.22",
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -19,6 +24,7 @@
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",

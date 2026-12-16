@@ -1,5 +1,9 @@
 import Link from "next/link";
+import { toOutboxCompany } from "@/components/company-card";
+import { SelectBox } from "@/components/outbox";
+import { SentBadge } from "@/components/sent-badge";
 import { hostname } from "@/lib/format";
+import type { SendSummary } from "@/lib/messages";
 import type { Company } from "@/lib/types";
 
 function PageLink({ href, label }: { href: string | null; label: string }) {
@@ -11,12 +15,15 @@ function PageLink({ href, label }: { href: string | null; label: string }) {
   );
 }
 
-export function CompanyList({ companies }: { companies: Company[] }) {
+export function CompanyList({ companies, summaries }: { companies: Company[]; summaries?: Map<string, SendSummary> }) {
   return (
     <div className="list-table">
-      <table className="w-full min-w-[52rem] text-sm">
+      <table className="w-full min-w-[72rem] text-sm">
         <thead>
           <tr>
+            <th className="w-8">
+              <span className="sr-only">Select</span>
+            </th>
             <th>Company</th>
             <th>Region</th>
             <th>Industry</th>
@@ -24,11 +31,15 @@ export function CompanyList({ companies }: { companies: Company[] }) {
             <th>Email</th>
             <th>Contact</th>
             <th>Recruitment</th>
+            <th>Message</th>
           </tr>
         </thead>
         <tbody>
           {companies.map((company) => (
             <tr key={company.id}>
+              <td>
+                <SelectBox company={toOutboxCompany(company)} />
+              </td>
               <td className="font-semibold">
                 <Link href={`/bedrijf/${company.id}`} className="hover:text-accent">
                   {company.name}
@@ -53,6 +64,13 @@ export function CompanyList({ companies }: { companies: Company[] }) {
               </td>
               <td>
                 <PageLink href={company.recruitment_url} label="Recruitment" />
+              </td>
+              <td>
+                {summaries?.get(company.external_id) ? (
+                  <SentBadge summary={summaries.get(company.external_id)} companyId={company.id} />
+                ) : (
+                  <span className="text-muted">Not sent</span>
+                )}
               </td>
             </tr>
           ))}

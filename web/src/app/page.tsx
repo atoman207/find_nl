@@ -1,13 +1,17 @@
 import Link from "next/link";
-import { CompanyCard } from "@/components/company-card";
+import { CompanyCard, toOutboxCompany } from "@/components/company-card";
 import { CompanyList } from "@/components/company-list";
+import { OutboxProvider, SelectionBar, TemplatePanel } from "@/components/outbox";
+import { PageSizeSelect } from "@/components/page-size-select";
 import { trackActivity } from "@/lib/activity";
-import { getDirectoryCatalog, getSearchCoverage, listBranches, listCompanies } from "@/lib/data";
-import { directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
+import { UNMATCHED, getDirectoryCatalog, getProfileCounts, getSearchCoverage, listBranches, listCompanies } from "@/lib/data";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES, directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
+import { getSendSummaries, getSenderProfile } from "@/lib/messages";
 import type { CompanyQuery } from "@/lib/types";
+import { requireUser } from "@/lib/users";
 
-function profileLabel(count: number) {
-  return `${formatCount(count)} ${count === 1 ? "profile" : "profiles"}`;
+function companyLabel(count: number) {
+  return `${formatCount(count)} ${count === 1 ? "company" : "companies"}`;
 }
 
 function Chip({
@@ -34,17 +38,24 @@ export default async function Home({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const query = parseCompanyQuery(await searchParams, { pageSize: 24 });
+  const user = await requireUser();
+  const query = parseCompanyQuery(await searchParams, { pageSize: DEFAULT_PAGE_SIZE });
 
   try {
     const catalog = await getDirectoryCatalog();
     const branchPages = Math.max(1, Math.ceil(catalog.branchCount / 40));
     const branchPage = Math.min(query.branch, branchPages);
-    const [listing, branches, coverage] = await Promise.all([
+    const filtered = Boolean(query.q) || query.searched;
+    const [listing, branches, coverage, counts, unfilteredCounts, template] = await Promise.all([
       listCompanies(query),
       listBranches(branchPage, 40),
       getSearchCoverage(),
+      getProfileCounts({ q: query.q, searched: query.searched }),
+      filtered ? getProfileCounts() : null,
+      getSenderProfile(user.id),
     ]);
+    const allCounts = unfilteredCounts ?? counts;
+    const summaries = await getSendSummaries(listing.companies.map((company) => company.external_id));
 
     const { sections, regions, totalBusinesses } = catalog;
     const netherlands = regions.find((row) => row.cbs_key === "NL01");
@@ -58,9 +69,17 @@ export default async function Home({
     const pageCount = Math.max(1, Math.ceil(listing.total / listing.pageSize));
     const start = listing.total === 0 ? 0 : (listing.page - 1) * listing.pageSize + 1;
     const end = Math.min(listing.total, listing.page * listing.pageSize);
-    const selectedRegion = regions.find((row) => row.cbs_key === query.region);
-    const selectedIndustry = sections.find((row) => row.cbs_key === query.industry);
+    const selectedRegion =
+      query.region === UNMATCHED
+        ? { name: "region unknown" }
+        : regions.find((row) => row.cbs_key === query.region && row.level !== "country");
+    const selectedIndustry =
+      query.industry === UNMATCHED ? { title: "Industry not matched" } : sections.find((row) => row.cbs_key === query.industry);
+    // Chip counts use the same filters as the listing: selecting a chip shows exactly that many companies.
+    const inIndustry = (region: string) => counts.count(region, query.industry);
+    const inRegion = (industry: string) => counts.count(query.region, industry);
     trackActivity(
+      user,
       "Viewed the directory",
       [
         query.view === "list" ? "List" : "Cards",
@@ -80,15 +99,32 @@ export default async function Home({
       view: query.view,
       branch: branchPage,
       searched: query.searched,
+      pageSize: query.pageSize,
     };
+    const allParams = new URLSearchParams({ all: "1" });
+    if (query.q) allParams.set("q", query.q);
+    if (query.region) allParams.set("region", query.region);
+    if (query.industry) allParams.set("industry", query.industry);
+    if (query.searched) allParams.set("searched", "1");
+    const sizeOptions = [...new Set([...PAGE_SIZES, query.pageSize])]
+      .sort((a, b) => a - b)
+      .map((size) => ({ size, href: directoryHref({ ...kept, pageSize: size, page: undefined }) }));
 
     return (
       <main className="page-shell">
         <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            ["Businesses", formatCount(totalBusinesses?.company_count ?? null), totalBusinesses?.period_label],
-            ["Establishments", formatCount(netherlands?.establishment_count ?? null), netherlands?.period_label],
-            ["Profiles", formatCount(catalog.profileTotal), undefined],
+            ["Companies in this directory", formatCount(allCounts.total), "Every company stored in the database"],
+            [
+              "Registered businesses (CBS)",
+              formatCount(totalBusinesses?.company_count ?? null),
+              `Official statistic, ${totalBusinesses?.period_label ?? ""}`,
+            ],
+            [
+              "Establishments (CBS)",
+              formatCount(netherlands?.establishment_count ?? null),
+              `Official statistic, ${netherlands?.period_label ?? ""}`,
+            ],
             ["Categories", `${provinces.length} provinces`, `${sections.length} industries`],
           ].map(([label, value, note]) => (
             <article key={label} className="stat">
@@ -143,9 +179,9 @@ export default async function Home({
           <div className="flex flex-wrap gap-2">
             <Chip
               href={directoryHref({ ...kept, region: "", page: undefined })}
-              selected={!query.region}
+              selected={!query.region || query.region === "NL01"}
               title="All regions"
-              detail={`${formatCount(netherlands?.establishment_count ?? null)} establishments`}
+              detail={companyLabel(inIndustry(""))}
             />
             {provinces.map((region) => (
               <Chip
@@ -153,9 +189,15 @@ export default async function Home({
                 href={directoryHref({ ...kept, region: region.cbs_key, page: undefined })}
                 selected={query.region === region.cbs_key}
                 title={region.name}
-                detail={`${formatCount(region.establishment_count)} · ${profileLabel(catalog.regionProfiles.get(region.cbs_key) ?? 0)}`}
+                detail={`${companyLabel(inIndustry(region.cbs_key))} · CBS ${formatCount(region.establishment_count)}`}
               />
             ))}
+            <Chip
+              href={directoryHref({ ...kept, region: UNMATCHED, page: undefined })}
+              selected={query.region === UNMATCHED}
+              title="Region unknown"
+              detail={companyLabel(inIndustry(UNMATCHED))}
+            />
           </div>
           <div className="flex flex-wrap gap-2">
             {landsdelen.map((region) => (
@@ -164,7 +206,7 @@ export default async function Home({
                 href={directoryHref({ ...kept, region: region.cbs_key, page: undefined })}
                 selected={query.region === region.cbs_key}
                 title={region.name}
-                detail={`Landsdeel · ${formatCount(region.establishment_count)}`}
+                detail={`Landsdeel · ${companyLabel(inIndustry(region.cbs_key))} · CBS ${formatCount(region.establishment_count)}`}
               />
             ))}
           </div>
@@ -177,33 +219,35 @@ export default async function Home({
               href={directoryHref({ ...kept, industry: "", page: undefined })}
               selected={!query.industry}
               title="All industries"
-              detail={`${formatCount(totalBusinesses?.company_count ?? null)} businesses`}
+              detail={companyLabel(inRegion(""))}
             />
             {sections.map((industry) => {
-              const regional = query.region ? regionalCounts.get(industry.cbs_key) : null;
-              const profileCount = query.region
-                ? (catalog.pairs.get(`${query.region}|${industry.cbs_key}`) ?? 0)
-                : (catalog.industryProfiles.get(industry.cbs_key) ?? 0);
-              const countLabel = query.region
-                ? `${formatCount(regional ?? null)} in ${selectedRegion?.name ?? "region"}`
-                : `${formatCount(industry.company_count)} businesses`;
+              const official = query.region && query.region !== UNMATCHED ? regionalCounts.get(industry.cbs_key) : industry.company_count;
               return (
                 <Chip
                   key={industry.cbs_key}
                   href={directoryHref({ ...kept, industry: industry.cbs_key, page: undefined })}
                   selected={query.industry === industry.cbs_key}
                   title={industry.title}
-                  detail={`${countLabel} · ${profileLabel(profileCount)}`}
+                  detail={`${companyLabel(inRegion(industry.cbs_key))} · CBS ${formatCount(official ?? null)}`}
                 />
               );
             })}
+            <Chip
+              href={directoryHref({ ...kept, industry: UNMATCHED, page: undefined })}
+              selected={query.industry === UNMATCHED}
+              title="Industry not matched"
+              detail={companyLabel(inRegion(UNMATCHED))}
+            />
           </div>
         </section>
 
+        <OutboxProvider template={template}>
+        <TemplatePanel />
         <section className="flex flex-col gap-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <h2 className="text-xl font-semibold">{query.searched ? "Searched companies" : "Profiles"}</h2>
+              <h2 className="text-xl font-semibold">{query.searched ? "Searched companies" : "Companies"}</h2>
               <p className="text-sm text-muted">
                 {formatCount(start)}–{formatCount(end)} of {formatCount(listing.total)}
                 {query.searched ? " checked" : ""}
@@ -220,22 +264,29 @@ export default async function Home({
                   List
                 </Link>
               </div>
+              <PageSizeSelect value={query.pageSize} options={sizeOptions} />
               <SearchForm query={query} branchPage={branchPage} />
             </div>
           </div>
 
+          <SelectionBar
+            pageCompanies={listing.companies.map(toOutboxCompany)}
+            total={listing.total}
+            allHref={`/api/companies?${allParams}`}
+          />
+
           {listing.companies.length > 0 ? (
             query.view === "list" ? (
-              <CompanyList companies={listing.companies} />
+              <CompanyList companies={listing.companies} summaries={summaries} />
             ) : (
               <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {listing.companies.map((company) => (
-                  <CompanyCard key={company.id} company={company} />
+                  <CompanyCard key={company.id} company={company} summary={summaries.get(company.external_id)} />
                 ))}
               </div>
             )
           ) : (
-            <p className="panel px-4 py-8 text-center text-muted">No public profiles match this search or category.</p>
+            <p className="panel px-4 py-8 text-center text-muted">No companies match this search or category.</p>
           )}
 
           <nav className="flex items-center justify-between gap-3 text-sm">
@@ -258,6 +309,7 @@ export default async function Home({
             )}
           </nav>
         </section>
+        </OutboxProvider>
 
         <section className="flex flex-col gap-3">
           <div className="flex items-end justify-between gap-3">
@@ -332,6 +384,7 @@ function SearchForm({ query, branchPage }: { query: CompanyQuery; branchPage: nu
       {query.view === "list" ? <input type="hidden" name="view" value="list" /> : null}
       {query.searched ? <input type="hidden" name="searched" value="1" /> : null}
       {branchPage > 1 ? <input type="hidden" name="branch" value={branchPage} /> : null}
+      {query.pageSize !== DEFAULT_PAGE_SIZE ? <input type="hidden" name="pageSize" value={query.pageSize} /> : null}
       <label className="text-sm text-muted" htmlFor="sort">
         Sort
       </label>

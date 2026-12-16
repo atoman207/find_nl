@@ -3,32 +3,36 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { recordActivity } from "@/lib/activity";
-import { credentialsMatch, SESSION_COOKIE, sessionToken } from "@/lib/auth";
+import { SESSION_COOKIE, SESSION_MAX_AGE, sessionToken } from "@/lib/auth";
+import { verifyPassword } from "@/lib/password";
+import { getCurrentUser, getUserWithPassword } from "@/lib/users";
 
-export type LoginState = { error: string };
+export type LoginState = { error: string; email?: string };
 
 export async function login(_state: LoginState, formData: FormData): Promise<LoginState> {
-  const email = String(formData.get("email") ?? "");
+  const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
 
-  if (!credentialsMatch(email, password)) {
-    return { error: "Incorrect email or password." };
+  const found = email ? await getUserWithPassword(email) : null;
+  if (!found || !verifyPassword(password, found.passwordHash)) {
+    return { error: "Incorrect email or password.", email };
   }
 
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, sessionToken(), {
+  jar.set(SESSION_COOKIE, sessionToken(found.user.id), {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
     secure: process.env.NODE_ENV === "production",
-    maxAge: 60 * 60 * 24 * 14,
+    maxAge: SESSION_MAX_AGE,
   });
-  await recordActivity("Signed in");
+  await recordActivity(found.user, "Signed in");
   redirect("/");
 }
 
 export async function logout() {
-  await recordActivity("Signed out");
+  const user = await getCurrentUser();
+  if (user) await recordActivity(user, "Signed out");
   const jar = await cookies();
   jar.delete(SESSION_COOKIE);
   redirect("/login");

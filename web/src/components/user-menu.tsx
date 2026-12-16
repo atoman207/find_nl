@@ -3,8 +3,19 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { logout } from "@/app/login/actions";
+import { Avatar } from "@/components/avatar";
 
-export function UserMenu({ name }: { name: string }) {
+export function UserMenu({
+  name,
+  email,
+  avatarUrl,
+  isAdmin,
+}: {
+  name: string;
+  email: string;
+  avatarUrl: string | null;
+  isAdmin: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -24,6 +35,8 @@ export function UserMenu({ name }: { name: string }) {
     };
   }, [open]);
 
+  const close = () => setOpen(false);
+
   return (
     <div className="user-menu" ref={menuRef}>
       <button
@@ -33,16 +46,26 @@ export function UserMenu({ name }: { name: string }) {
         aria-haspopup="menu"
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="user-avatar" aria-hidden="true">
-          L
-        </span>
+        <Avatar name={name} src={avatarUrl} />
         {name}
       </button>
       {open ? (
         <div className="user-popover" role="menu">
-          <Link href="/account" role="menuitem" onClick={() => setOpen(false)}>
+          <p className="user-popover-email">{email}</p>
+          <Link href="/account" role="menuitem" onClick={close}>
             My page
           </Link>
+          <Link href="/account/settings" role="menuitem" onClick={close}>
+            Profile settings
+          </Link>
+          <Link href="/messages" role="menuitem" onClick={close}>
+            Sent messages
+          </Link>
+          {isAdmin ? (
+            <Link href="/admin/users" role="menuitem" onClick={close}>
+              Manage users
+            </Link>
+          ) : null}
           <form action={logout}>
             <button type="submit" role="menuitem">
               Log out

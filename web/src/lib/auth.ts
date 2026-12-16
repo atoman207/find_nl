@@ -1,31 +1,30 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export const USER_NAME = "legendary";
-export const USER_EMAIL = "legendary@gmail.com";
-const EMAIL = USER_EMAIL;
-const PASSWORD = "password123";
-const SECRET = "nl-find-company-session-v1";
-
+// Session cookies are signed, so the proxy can check them without the database.
+// Whether the account still exists is checked on the server by getCurrentUser().
+const SECRET = process.env.SESSION_SECRET || "nl-find-company-session-v2";
 export const SESSION_COOKIE = "nl_session";
+export const SESSION_MAX_AGE = 60 * 60 * 24 * 14;
 
-function mac(value: string) {
-  return createHmac("sha256", SECRET).update(value).digest();
+function sign(value: string) {
+  return createHmac("sha256", SECRET).update(value).digest("base64url");
 }
 
-export function sessionToken() {
-  return createHmac("sha256", SECRET).update("session:v1").digest("hex");
+export function sessionToken(userId: string) {
+  const expires = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE;
+  const body = `${userId}.${expires}`;
+  return `${body}.${sign(body)}`;
 }
 
-export function credentialsMatch(email: string, password: string) {
-  const emailOk = timingSafeEqual(mac(`email:${email.trim().toLowerCase()}`), mac(`email:${EMAIL}`));
-  const passwordOk = timingSafeEqual(mac(`password:${password}`), mac(`password:${PASSWORD}`));
-  return emailOk && passwordOk;
-}
-
-export function sessionMatches(value: string | undefined) {
-  if (!value) return false;
-  const expected = Buffer.from(sessionToken());
-  const actual = Buffer.from(value);
-  if (actual.length !== expected.length) return false;
-  return timingSafeEqual(actual, expected);
+/** The user id in a valid, unexpired session cookie, or null. */
+export function sessionUserId(value: string | undefined) {
+  if (!value) return null;
+  const parts = value.split(".");
+  if (parts.length !== 3) return null;
+  const [userId, expires, signature] = parts;
+  const expected = Buffer.from(sign(`${userId}.${expires}`));
+  const actual = Buffer.from(signature);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+  if (Number(expires) * 1000 < Date.now()) return null;
+  return userId;
 }

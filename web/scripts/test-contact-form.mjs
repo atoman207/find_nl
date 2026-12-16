@@ -1,0 +1,190 @@
+// Tests the contact-form engine against local mock forms. Nothing is sent to real companies.
+// Usage: CONTACT_FORM_ALLOW_PRIVATE=1 node scripts/test-contact-form.mjs
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+
+process.env.CONTACT_FORM_ALLOW_PRIVATE = "1";
+const { sendContactMessage } = await import("../src/lib/contact-form.ts");
+
+const received = {};
+const page = (body) => `<!doctype html><html><head><title>Contact</title></head><body><nav><form action="/" class="search-form"><input type="search" name="s"></form></nav>${body}</body></html>`;
+
+const PAGES = {
+  "/generic": page(`
+    <form action="/generic-submit" method="post">
+      <input type="hidden" name="token" value="abc123">
+      <label for="naam">Naam *</label><input id="naam" name="naam" required>
+      <label for="bedrijf">Bedrijfsnaam</label><input id="bedrijf" name="bedrijfsnaam">
+      <label for="mail">E-mailadres *</label><input id="mail" name="email" type="email" required>
+      <label for="tel">Telefoonnummer</label><input id="tel" name="telefoon" type="tel">
+      <label for="ond">Onderwerp</label><input id="ond" name="onderwerp">
+      <label for="msg">Uw bericht</label><textarea id="msg" name="bericht" required></textarea>
+      <div style="display:none"><input name="website_hp" value=""></div>
+      <label><input type="checkbox" name="privacy" value="ja" required> Ik ga akkoord met de privacyverklaring</label>
+      <label><input type="checkbox" name="nieuwsbrief" value="1"> Nieuwsbrief</label>
+      <button type="submit">Versturen</button>
+    </form>`),
+  "/cf7": page(`
+    <div class="wpcf7"><form action="/cf7#wpcf7-f42" method="post" class="wpcf7-form" novalidate>
+      <input type="hidden" name="_wpcf7" value="42"><input type="hidden" name="_wpcf7_unit_tag" value="wpcf7-f42-p1-o1">
+      <p><label> Voornaam<br><span><input type="text" name="first-name" class="wpcf7-validates-as-required"></span></label></p>
+      <p><label> Achternaam<br><span><input type="text" name="last-name"></span></label></p>
+      <p><label> Je e-mail<br><span><input type="email" name="your-email" class="wpcf7-validates-as-required"></span></label></p>
+      <p><label> Je bericht<br><span><textarea name="your-message"></textarea></span></label></p>
+      <input type="submit" value="Verzenden">
+    </form></div>`),
+  "/elementor": page(`
+    <form class="elementor-form" method="post" name="Contact">
+      <input type="hidden" name="post_id" value="9"><input type="hidden" name="form_id" value="f1">
+      <input type="text" name="form_fields[name]" placeholder="Naam" required>
+      <input type="email" name="form_fields[email]" placeholder="E-mail" required>
+      <select name="form_fields[dienst]" required><option value="">Kies een dienst</option><option value="Advies">Advies</option></select>
+      <textarea name="form_fields[message]" placeholder="Bericht"></textarea>
+      <button type="submit">Verstuur</button>
+    </form>`),
+  "/captcha": page(`
+    <form action="/generic-submit" method="post">
+      <input name="name"><input type="email" name="email"><textarea name="message"></textarea>
+      <div class="g-recaptcha" data-sitekey="x"></div><button>Send</button>
+    </form>`),
+  "/reject": page(`
+    <form action="/reject-submit" method="post">
+      <input name="name"><input type="email" name="email"><textarea name="message"></textarea><button>Send</button>
+    </form>`),
+  "/none": page(`<p>Bel ons op 010-1234567 of mail info@example.nl</p>`),
+};
+
+function readBody(request) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+async function formValues(request) {
+  const body = await readBody(request);
+  const type = request.headers["content-type"] ?? "";
+  const data = await new Response(body, { headers: { "content-type": type } }).formData();
+  return Object.fromEntries(data.entries());
+}
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, "http://localhost");
+  if (request.method === "GET" && PAGES[url.pathname]) {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "set-cookie": "sess=1; Path=/" });
+    return response.end(PAGES[url.pathname]);
+  }
+  if (request.method === "POST" && url.pathname === "/generic-submit") {
+    const values = await formValues(request);
+    received.generic = { values, cookie: request.headers.cookie };
+    const ok = values.token === "abc123" && values.email && values.bericht && values.privacy === "ja" && values.website_hp === "";
+    response.writeHead(200, { "content-type": "text/html" });
+    return response.end(page(ok ? `<div class="success">Bedankt voor uw bericht!</div>` : `<form><p class="error">Dit veld is verplicht</p></form>`));
+  }
+  if (request.method === "POST" && url.pathname === "/wp-json/contact-form-7/v1/contact-forms/42/feedback") {
+    const values = await formValues(request);
+    received.cf7 = values;
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.end(JSON.stringify(values["your-email"] && values["your-message"] ? { status: "mail_sent", message: "Bedankt!" } : { status: "validation_failed", message: "Fout" }));
+  }
+  if (request.method === "POST" && url.pathname === "/wp-admin/admin-ajax.php") {
+    const values = await formValues(request);
+    received.elementor = values;
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.end(JSON.stringify({ success: values.action === "elementor_pro_forms_send_form", data: { message: "Verzonden" } }));
+  }
+  if (request.method === "POST" && url.pathname === "/reject-submit") {
+    await readBody(request);
+    response.writeHead(200, { "content-type": "text/html" });
+    return response.end(page(`<form><span class="wpcf7-not-valid-tip">Dit veld is verplicht.</span></form>`));
+  }
+  response.writeHead(404).end("not found");
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const sender = {
+  firstName: "Anna",
+  lastName: "de Vries",
+  company: "Testbedrijf BV",
+  email: "anna@example.nl",
+  phone: "+31 6 12345678",
+  website: "https://example.nl",
+  subject: "Samenwerking met {company}",
+  message: "Beste {company},\n\nWij willen graag kennismaken.",
+};
+
+let failures = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failures += 1;
+    console.log(`FAIL ${name}\n     ${error.message}`);
+  }
+}
+
+await check("generic form: fills every field, skips honeypot and newsletter, confirms", async () => {
+  const outcome = await sendContactMessage(`${base}/generic`, sender, "Acme");
+  assert.equal(outcome.status, "sent", outcome.detail);
+  const v = received.generic.values;
+  assert.equal(v.naam, "Anna de Vries");
+  assert.equal(v.bedrijfsnaam, "Testbedrijf BV");
+  assert.equal(v.email, "anna@example.nl");
+  assert.equal(v.telefoon, "+31 6 12345678");
+  assert.equal(v.onderwerp, "Samenwerking met Acme");
+  assert.equal(v.bericht, "Beste Acme,\n\nWij willen graag kennismaken.");
+  assert.equal(v.website_hp, "");
+  assert.equal(v.nieuwsbrief, undefined);
+  assert.equal(v.s, undefined, "the search form must not be used");
+  assert.match(received.generic.cookie ?? "", /sess=1/);
+});
+
+await check("Contact Form 7: first/last name split, sent through the REST endpoint", async () => {
+  const outcome = await sendContactMessage(`${base}/cf7`, sender, "Acme");
+  assert.equal(outcome.status, "sent", outcome.detail);
+  assert.equal(outcome.platform, "contact-form-7");
+  assert.equal(received.cf7["first-name"], "Anna");
+  assert.equal(received.cf7["last-name"], "de Vries");
+  assert.equal(received.cf7._wpcf7_unit_tag, "wpcf7-f42-p1-o1");
+});
+
+await check("Elementor: admin-ajax with required select filled", async () => {
+  const outcome = await sendContactMessage(`${base}/elementor`, sender, "Acme");
+  assert.equal(outcome.status, "sent", outcome.detail);
+  assert.equal(received.elementor["form_fields[dienst]"], "Advies");
+  // Multipart encoding sends line breaks as CRLF, as browsers do.
+  assert.equal(received.elementor["form_fields[message]"].replace(/\r\n/g, "\n"), "Beste Acme,\n\nWij willen graag kennismaken.");
+});
+
+await check("CAPTCHA: not submitted, reported for manual sending", async () => {
+  const before = received.generic;
+  const outcome = await sendContactMessage(`${base}/captcha`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /CAPTCHA/);
+  assert.equal(received.generic, before, "nothing may be posted");
+});
+
+await check("validation error on the site is a failure", async () => {
+  const outcome = await sendContactMessage(`${base}/reject`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /verplicht/);
+});
+
+await check("page without a form", async () => {
+  const outcome = await sendContactMessage(`${base}/none`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /No contact form/);
+});
+
+await check("incomplete template is refused before contacting the site", async () => {
+  const outcome = await sendContactMessage(`${base}/generic`, { ...sender, email: "" }, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /email/);
+});
+
+server.close();
+console.log(failures ? `\n${failures} failed` : "\nAll passed");
+process.exit(failures ? 1 : 0);

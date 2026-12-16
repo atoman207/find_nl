@@ -1,5 +1,6 @@
 drop view if exists public.company_region_counts;
 drop view if exists public.company_industry_counts;
+drop view if exists public.company_region_industry_counts;
 drop table if exists public.companies;
 drop table if exists public.region_industries;
 drop table if exists public.regions;
@@ -57,6 +58,9 @@ create table public.companies (
   logo_url text,
   website_url text,
   email text,
+  phone text,
+  street_address text,
+  postcode text,
   city text,
   region_key text references public.regions (cbs_key),
   region_name text,
@@ -76,7 +80,10 @@ create table public.companies (
   updated_at timestamptz not null default now()
 );
 
+create extension if not exists pg_trgm with schema extensions;
 create index companies_name_idx on public.companies (name);
+create index companies_name_trgm_idx on public.companies using gin (name extensions.gin_trgm_ops);
+create index companies_source_idx on public.companies (source);
 create index companies_region_idx on public.companies (region_key);
 create index companies_industry_idx on public.companies (industry_key);
 create index companies_region_name_idx on public.companies (region_name);
