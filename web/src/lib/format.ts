@@ -1,14 +1,10 @@
-import type { Company, ContactFormStatus, Reach } from "@/lib/types";
+import type { Company, ContactFormStatus, ContactGroup, Reach } from "@/lib/types";
 
-const numberFormat = new Intl.NumberFormat("nl-NL", { useGrouping: true });
+const numberFormat = new Intl.NumberFormat("nl-NL", { useGrouping: false });
 
-/** Groups digits by thousands with a semicolon: 178423 → 178;423. */
 export function formatCount(value: number | null | undefined) {
   if (value === null || value === undefined) return "–";
-  return numberFormat
-    .formatToParts(value)
-    .map((part) => (part.type === "group" ? ";" : part.value))
-    .join("");
+  return numberFormat.format(value);
 }
 
 export function pageLabel(url: string | null) {
@@ -70,6 +66,17 @@ export const CONTACT_FORM_LABEL: Record<ContactFormStatus, string> = {
   unreachable: "Site unreachable",
 };
 
+/** Groups of companies with a contact page, in the order they are offered. */
+export const CONTACT_GROUPS: ContactGroup[] = ["form", "captcha", "none", "no_page", "unreachable", "unchecked"];
+
+export const CONTACT_GROUP_LABEL: Record<ContactGroup, string> = { ...CONTACT_FORM_LABEL, unchecked: "Not checked yet" };
+
+/** The contact form groups in a URL value such as "form,captcha", valid ones only and in the usual order. */
+export function parseContactGroups(value: string): ContactGroup[] {
+  const wanted = new Set(value.split(","));
+  return CONTACT_GROUPS.filter((group) => wanted.has(group));
+}
+
 /** Tone for the contact form badge: ok (sent automatically), warn (needs a manual step), idle. */
 export const CONTACT_FORM_TONE: Record<ContactFormStatus, "ok" | "warn" | "idle"> = {
   form: "ok",
@@ -111,6 +118,9 @@ export function parseCompanyQuery(
     category: readParam(input, "category").trim().slice(0, 80),
     sector: readParam(input, "sector").trim().slice(0, 60),
     unsent: readParam(input, "show") === "new",
+    hasContact: readParam(input, "contact") === "1",
+    forms: parseContactGroups(readParam(input, "forms")),
+    hasCareers: readParam(input, "careers") === "1",
     city: readParam(input, "city").trim().slice(0, 80),
     reach,
     sort: sort as "name" | "industry" | "region" | "city",
@@ -130,6 +140,9 @@ export function directoryHref(query: {
   city?: string;
   reach?: Reach;
   unsent?: boolean;
+  hasContact?: boolean;
+  forms?: ContactGroup[];
+  hasCareers?: boolean;
   sort?: string;
   view?: string;
   page?: number;
@@ -144,6 +157,9 @@ export function directoryHref(query: {
   if (query.city) params.set("city", query.city);
   if (query.reach) params.set("reach", query.reach);
   if (query.unsent) params.set("show", "new");
+  if (query.hasContact) params.set("contact", "1");
+  if (query.forms?.length) params.set("forms", query.forms.join(","));
+  if (query.hasCareers) params.set("careers", "1");
   if (query.sort && query.sort !== "name") params.set("sort", query.sort);
   if (query.view === "list") params.set("view", "list");
   if (query.pageSize && query.pageSize !== DEFAULT_PAGE_SIZE) params.set("pageSize", String(query.pageSize));

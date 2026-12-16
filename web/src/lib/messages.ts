@@ -1,5 +1,6 @@
 import { getPool } from "@/lib/db";
 import { EMPTY_SENDER, type SendOutcome, type SenderDetails } from "@/lib/contact-form";
+import { invalidateDirectoryCounts } from "@/lib/data";
 import type { User } from "@/lib/users";
 
 export type SendRecordStatus = "sent" | "unconfirmed" | "failed" | "manual";
@@ -174,6 +175,7 @@ export async function recordSend(input: {
       input.outcome.httpStatus,
     ],
   );
+  invalidateDirectoryCounts();
   return rows[0];
 }
 

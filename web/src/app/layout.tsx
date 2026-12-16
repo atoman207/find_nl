@@ -18,6 +18,13 @@ export const metadata: Metadata = {
   title: "Netherlands companies",
   description:
     "Dutch businesses by region and industry, with public logos, websites, email addresses, and social links.",
+  icons: {
+    icon: [
+      { url: "/favicon.jpg", type: "image/jpeg" },
+      { url: "/favicon.svg", type: "image/svg+xml" },
+    ],
+    apple: [{ url: "/logo.jpg" }],
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

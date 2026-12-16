@@ -11,8 +11,8 @@ export async function SiteHeader() {
     <header className="site-header">
       <div className="site-bar">
         <Link href="/" className="brand">
-          <img src="/logo.svg" alt="" width={32} height={32} className="brand-logo" />
-          Netherlands companies
+          <img src="/logo.jpg" alt="" width={36} height={36} className="brand-logo" />
+          <span className="brand-text">Netherlands companies</span>
         </Link>
         {user ? (
           <nav className="flex items-center gap-4">

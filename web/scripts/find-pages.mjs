@@ -25,6 +25,11 @@ const SOFT_404 = /404|not found|niet gevonden|pagina niet|does not exist|page un
 const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i;
 const USER_AGENT = "Mozilla/5.0 (compatible; NLCompanyDirectory/1.1; contact and careers page check)";
 
+if (!process.env.SUPABASE_DB_PASSWORD) {
+  console.error("SUPABASE_DB_PASSWORD is not set. Run this through `npm run pages:find` so .env.local is loaded.");
+  process.exit(1);
+}
+
 // Node's built-in fetch (undici) can throw an internal assertion when a server closes a TLS connection
 // mid-response. It belongs to one site's request, so log it and keep the other workers running.
 process.on("uncaughtException", (error) => {

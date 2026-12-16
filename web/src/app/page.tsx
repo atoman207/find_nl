@@ -3,11 +3,12 @@ import Link from "next/link";
 import { CompanyCard, toOutboxCompany } from "@/components/company-card";
 import { CompanyList } from "@/components/company-list";
 import { CompanyModalRoot } from "@/components/company-modal";
+import { DirectoryListFilters } from "@/components/directory-list-filters";
 import { OutboxProvider, SelectionBar } from "@/components/outbox";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { trackActivity } from "@/lib/activity";
 import { UNMATCHED, getDirectoryCatalog, getDirectoryFacets, listCompanies } from "@/lib/data";
-import { DEFAULT_PAGE_SIZE, PAGE_SIZES, REACH_OPTIONS, categoryName, directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
+import { CONTACT_GROUPS, CONTACT_GROUP_LABEL, DEFAULT_PAGE_SIZE, PAGE_SIZES, REACH_OPTIONS, categoryName, directoryHref, formatCount, parseCompanyQuery } from "@/lib/format";
 import { getSenderProfile } from "@/lib/messages";
 import { SECTORS } from "@/lib/sectors";
 import type { CompanyQuery } from "@/lib/types";
@@ -38,16 +39,16 @@ export default async function Home({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const user = await requireUser();
   const query = parseCompanyQuery(await searchParams, { pageSize: DEFAULT_PAGE_SIZE });
 
-  // Three queries in parallel: names (cached), one page of companies, and every count on the page in one statement.
-  const loaded = await Promise.all([
-    getDirectoryCatalog(),
-    listCompanies(query, { withTotal: false }),
-    getDirectoryFacets(query),
-    getSenderProfile(user.id),
-  ]).catch((error: unknown) => (error instanceof Error ? error : new Error("The database could not be read.")));
+  // Queries in parallel: names (cached), one page of companies, and every count on the page in one statement (cached).
+  // They start before the account is looked up, which saves a database round trip; the proxy already checked the session.
+  const directory = Promise.all([getDirectoryCatalog(), listCompanies(query, { withTotal: false }), getDirectoryFacets(query)]);
+  directory.catch(() => {}); // Handled below; this only keeps a failure during the account lookup from going unhandled.
+  const user = await requireUser();
+  const loaded = await Promise.all([directory, getSenderProfile(user.id)])
+    .then(([[catalog, listing, facets], template]) => [catalog, listing, facets, template] as const)
+    .catch((error: unknown) => (error instanceof Error ? error : new Error("The database could not be read.")));
   if (loaded instanceof Error) {
     return (
       <main className="page-shell">
@@ -72,6 +73,8 @@ export default async function Home({
   // Counts follow the other filters: selecting a card or chip shows exactly the number printed on it.
   const inRegion = (region: string) => facets.count(region, query.industry);
   const inIndustry = (industry: string) => facets.count(query.region, industry);
+  const contactOn = query.hasContact || query.reach === "contact" || query.reach === "new";
+  const careersOn = query.hasCareers || query.reach === "careers";
   const filterSummary = [
     selectedRegion?.name,
     query.sector || null,
@@ -79,7 +82,10 @@ export default async function Home({
     selectedIndustry?.title,
     query.city || null,
     selectedReach?.label,
-    query.unsent ? "Not contacted yet" : null,
+    query.unsent ? "Excluding contacted" : null,
+    contactOn && query.reach !== "contact" && query.reach !== "new" ? "Has a contact page" : null,
+    contactOn && query.forms.length ? query.forms.map((group) => CONTACT_GROUP_LABEL[group]).join(" or ") : null,
+    careersOn && query.reach !== "careers" ? "Has job postings" : null,
     query.q ? `“${query.q}”` : null,
   ].filter(Boolean) as string[];
   trackActivity(
@@ -96,6 +102,9 @@ export default async function Home({
     city: query.city,
     reach: query.reach,
     unsent: query.unsent,
+    hasContact: query.hasContact,
+    forms: query.forms,
+    hasCareers: query.hasCareers,
     sort: query.sort,
     view: query.view,
     pageSize: query.pageSize,
@@ -105,6 +114,9 @@ export default async function Home({
     if (query[key]) allParams.set(key, query[key]);
   }
   if (query.unsent) allParams.set("show", "new");
+  if (query.hasContact) allParams.set("contact", "1");
+  if (contactOn && query.forms.length) allParams.set("forms", query.forms.join(","));
+  if (query.hasCareers) allParams.set("careers", "1");
   const sizeOptions = [...new Set([...PAGE_SIZES, query.pageSize])]
     .sort((a, b) => a - b)
     .map((size) => ({ size, href: directoryHref({ ...kept, pageSize: size, page: undefined }) }));
@@ -113,7 +125,6 @@ export default async function Home({
       ? [{ category: query.category, total }, ...facets.categories]
       : facets.categories;
   const { coverage } = facets;
-  const everyone = facets.contacted + facets.notContacted;
 
   return (
     <main className="page-shell">
@@ -121,11 +132,58 @@ export default async function Home({
         <div className="hero-text">
           <p className="hero-kicker">Netherlands company directory</p>
           <h1 className="hero-title">{formatCount(coverage.total)} companies, by region and sector</h1>
-          <p className="hero-sub">
-            {formatCount(coverage.websites)} with a website · {formatCount(coverage.contacts)} contact pages found (
-            {percent(coverage.contacts, coverage.checked)} of checked sites) · {formatCount(coverage.forms)} automatic forms ·{" "}
-            {formatCount(coverage.careers)} careers pages
-          </p>
+          <div className="coverage-tabs" role="tablist" aria-label="Directory coverage">
+            <Link
+              href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: false, unsent: false, page: undefined })}
+              className="coverage-tab"
+              role="tab"
+              aria-current={!query.reach && !query.hasContact && !query.hasCareers && !query.unsent ? "true" : undefined}
+            >
+              <span className="coverage-tab-label">Companies</span>
+              <span className="coverage-tab-value">{formatCount(coverage.total)}</span>
+              <span className="coverage-tab-note">All records in the directory</span>
+            </Link>
+            <Link
+              href={directoryHref({ ...kept, reach: "checked", hasContact: false, hasCareers: false, page: undefined })}
+              className="coverage-tab"
+              role="tab"
+              aria-current={query.reach === "checked" ? "true" : undefined}
+            >
+              <span className="coverage-tab-label">Websites</span>
+              <span className="coverage-tab-value">{formatCount(coverage.websites)}</span>
+              <span className="coverage-tab-note">{formatCount(coverage.checked)} sites checked</span>
+            </Link>
+            <Link
+              href={directoryHref({ ...kept, reach: "", hasContact: true, hasCareers: false, page: undefined })}
+              className="coverage-tab"
+              role="tab"
+              aria-current={query.hasContact || query.reach === "contact" ? "true" : undefined}
+            >
+              <span className="coverage-tab-label">Contact pages</span>
+              <span className="coverage-tab-value">{formatCount(coverage.contacts)}</span>
+              <span className="coverage-tab-note">{percent(coverage.contacts, coverage.checked)} of checked sites</span>
+            </Link>
+            <Link
+              href={directoryHref({ ...kept, reach: "form", hasContact: false, hasCareers: false, page: undefined })}
+              className="coverage-tab"
+              role="tab"
+              aria-current={query.reach === "form" ? "true" : undefined}
+            >
+              <span className="coverage-tab-label">Automatic forms</span>
+              <span className="coverage-tab-value">{formatCount(coverage.forms)}</span>
+              <span className="coverage-tab-note">{formatCount(coverage.captcha)} with CAPTCHA</span>
+            </Link>
+            <Link
+              href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: true, page: undefined })}
+              className="coverage-tab"
+              role="tab"
+              aria-current={query.hasCareers || query.reach === "careers" ? "true" : undefined}
+            >
+              <span className="coverage-tab-label">Job postings</span>
+              <span className="coverage-tab-value">{formatCount(coverage.careers)}</span>
+              <span className="coverage-tab-note">Companies with a careers page</span>
+            </Link>
+          </div>
           <form action="/" method="get" className="hero-search">
             <input name="q" defaultValue={query.q} placeholder="Search a company name or what it does" className="field" />
             <KeptFields query={query} omit={["q"]} />
@@ -286,22 +344,6 @@ export default async function Home({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="view-toggle" role="group" aria-label="Which companies">
-                <Link
-                  href={directoryHref({ ...kept, unsent: false, page: undefined })}
-                  aria-current={!query.unsent ? "true" : undefined}
-                  title="Every company, including those that already received a message"
-                >
-                  View all <span className="toggle-count">{formatCount(everyone)}</span>
-                </Link>
-                <Link
-                  href={directoryHref({ ...kept, unsent: true, page: undefined })}
-                  aria-current={query.unsent ? "true" : undefined}
-                  title="Only companies that have not received a message from anyone"
-                >
-                  View only not contacted <span className="toggle-count">{formatCount(facets.notContacted)}</span>
-                </Link>
-              </div>
               <div className="view-toggle" role="group" aria-label="Company view">
                 <Link href={directoryHref({ ...kept, view: "card", page: query.page })} aria-current={query.view === "card" ? "true" : undefined}>
                   Cards
@@ -319,6 +361,17 @@ export default async function Home({
               the sender is shown on each. They are never messaged twice.
             </p>
           ) : null}
+
+          <DirectoryListFilters
+            base={kept}
+            groups={
+              contactOn
+                ? CONTACT_GROUPS.map((group) => ({ group, total: facets.formGroups.get(group) ?? 0 })).filter(
+                    (row) => row.total > 0 || query.forms.includes(row.group),
+                  )
+                : []
+            }
+          />
 
           <SelectionBar pageCompanies={listing.companies.map(toOutboxCompany)} total={total} allHref={`/api/companies?${allParams}`} />
 
@@ -367,7 +420,21 @@ export default async function Home({
   );
 }
 
-type KeptKey = "q" | "region" | "industry" | "sector" | "category" | "city" | "reach" | "sort" | "view" | "pageSize" | "show";
+type KeptKey =
+  | "q"
+  | "region"
+  | "industry"
+  | "sector"
+  | "category"
+  | "city"
+  | "reach"
+  | "sort"
+  | "view"
+  | "pageSize"
+  | "show"
+  | "contact"
+  | "forms"
+  | "careers";
 
 /** Hidden fields that carry the current filters through a GET form, except those the form itself sets. */
 function KeptFields({ query, omit }: { query: CompanyQuery; omit: KeptKey[] }) {
@@ -383,6 +450,9 @@ function KeptFields({ query, omit }: { query: CompanyQuery; omit: KeptKey[] }) {
     ["view", query.view === "list" ? "list" : ""],
     ["pageSize", query.pageSize === DEFAULT_PAGE_SIZE ? "" : String(query.pageSize)],
     ["show", query.unsent ? "new" : ""],
+    ["contact", query.hasContact ? "1" : ""],
+    ["forms", query.forms.join(",")],
+    ["careers", query.hasCareers ? "1" : ""],
   ];
   return (
     <>

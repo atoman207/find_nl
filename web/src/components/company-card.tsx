@@ -26,7 +26,7 @@ export function CompanyCard({ company, summary }: { company: Company; summary?: 
 
   return (
     <article
-      className={`company-card panel flex h-full flex-col gap-4 p-4${summary?.delivered ? " is-contacted" : ""}`}
+      className={`company-card flex h-full flex-col gap-4${summary?.delivered ? " is-contacted" : ""}`}
       style={{ ["--hue" as string]: String(hue) }}
     >
       <div className="flex items-start gap-3">

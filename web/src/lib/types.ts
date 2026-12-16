@@ -69,6 +69,9 @@ export type Company = {
 /** Result of checking a company's contact page (scripts/find-pages.mjs). */
 export type ContactFormStatus = "form" | "captcha" | "none" | "no_page" | "unreachable";
 
+/** A group of companies with a contact page, by the result of the website check ("unchecked": not checked yet). */
+export type ContactGroup = ContactFormStatus | "unchecked";
+
 /** Directory filter on how a company can be reached. */
 export type Reach = "" | "checked" | "contact" | "form" | "careers" | "new";
 
@@ -82,6 +85,12 @@ export type CompanyQuery = {
   reach: Reach;
   /** Only companies that have not received a message yet. */
   unsent: boolean;
+  /** Only companies with a known contact page. */
+  hasContact: boolean;
+  /** With a contact page shown: only these contact form groups. Empty for every group. */
+  forms: ContactGroup[];
+  /** Only companies with a known careers / job postings page. */
+  hasCareers: boolean;
   sort: "name" | "industry" | "region" | "city";
   view: "card" | "list";
   page: number;

@@ -44,6 +44,67 @@ type Catalog = { sections: Industry[]; regions: Region[] };
 let catalogCache: { at: number; data: Catalog } | null = null;
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 
+/**
+ * A small in-memory cache that answers at once with a value up to `staleMs` old and refreshes it in the background
+ * once it is older than `freshMs`. A value that is too old, or missing, is loaded while the caller waits.
+ * Loads of one key are shared, so a burst of page views runs the query once.
+ */
+function staleWhileRevalidate<T>(freshMs: number, staleMs: number, maxEntries = 200) {
+  const entries = new Map<string, { at: number; value?: T; loading?: Promise<T> }>();
+  let generation = 0;
+
+  function load(key: string, loader: () => Promise<T>) {
+    const entry = entries.get(key) ?? { at: 0 };
+    if (entry.loading) return entry.loading;
+    const startedIn = generation;
+    entry.loading = loader()
+      .then((value) => {
+        // A send recorded while this ran may have changed the counts: keep the result for this caller only.
+        if (startedIn === generation) {
+          entries.delete(key);
+          entries.set(key, { at: Date.now(), value });
+          while (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
+        }
+        return value;
+      })
+      .finally(() => {
+        const current = entries.get(key);
+        if (current?.loading) delete current.loading;
+      });
+    entries.set(key, entry);
+    return entry.loading;
+  }
+
+  return {
+    get(key: string, loader: () => Promise<T>): Promise<T> {
+      const entry = entries.get(key);
+      const age = entry ? Date.now() - entry.at : Infinity;
+      if (entry && "value" in entry && age < staleMs) {
+        if (age >= freshMs) load(key, loader).catch(() => {});
+        return Promise.resolve(entry.value as T);
+      }
+      return load(key, loader);
+    },
+    clear() {
+      generation += 1;
+      entries.clear();
+    },
+  };
+}
+
+type Coverage = DirectoryFacets["coverage"];
+type FacetCounts = Omit<DirectoryFacets, "coverage">;
+
+// The totals at the top change only as the website crawl progresses.
+const coverageCache = staleWhileRevalidate<Coverage>(5 * 60 * 1000, 60 * 60 * 1000, 1);
+// Counting every facet reads the whole companies table: answer repeat views from memory, refreshed in the background.
+const facetCache = staleWhileRevalidate<FacetCounts>(60 * 1000, 15 * 60 * 1000);
+
+/** Call when a message was recorded: the "contacted" counts and the "Not contacted yet" filter depend on it. */
+export function invalidateDirectoryCounts() {
+  facetCache.clear();
+}
+
 function likePattern(value: string) {
   return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
 }
@@ -66,12 +127,29 @@ function regionKeys(region: string) {
   return LANDSDEEL_PROVINCES[region] ?? [region];
 }
 
-type FilterInput = Pick<CompanyQuery, "q" | "region" | "industry" | "category" | "sector" | "city" | "reach" | "unsent">;
-type Facet = "region" | "industry" | "sector" | "category" | "city";
+type FilterInput = Pick<
+  CompanyQuery,
+  "q" | "region" | "industry" | "category" | "sector" | "city" | "reach" | "unsent" | "hasContact" | "hasCareers" | "forms"
+>;
+type Facet = "region" | "industry" | "sector" | "category" | "city" | "form";
+
+/** True when only companies with a contact page are shown: the contact form groups then apply. */
+function contactShown(query: Pick<FilterInput, "hasContact" | "reach">) {
+  return query.hasContact || query.reach === "contact" || query.reach === "new";
+}
+
+/** SQL for the chosen contact form groups ("unchecked" is a company whose contact page has not been checked yet). */
+function formGroupSql(query: FilterInput, param: (value: unknown, cast?: string) => string) {
+  if (!contactShown(query) || !query.forms?.length) return "true";
+  const statuses = query.forms.filter((group) => group !== "unchecked");
+  const conditions = statuses.length ? [`contact_form = any(${param(statuses, "text[]")})`] : [];
+  if (query.forms.includes("unchecked")) conditions.push("contact_form is null");
+  return `(${conditions.join(" or ")})`;
+}
 
 /**
  * SQL conditions for the filters, one per facet, sharing one parameter list. "true" where a filter is not set.
- * `common` holds the filters that every count follows (keyword, reach). "Not contacted yet" is kept apart, in `unsent`.
+ * `common` holds the filters that every count follows (keyword, reach, contact/careers). "Not contacted yet" is kept apart, in `unsent`.
  */
 function filterParts(query: FilterInput) {
   const values: unknown[] = [];
@@ -85,6 +163,9 @@ function filterParts(query: FilterInput) {
     common.push(`(name ilike ${pattern} escape '\\' or site_description ilike ${pattern} escape '\\')`);
   }
   if (query.reach) common.push(REACH_SQL[query.reach]);
+  // Checkbox filters can combine with each other and with the reach dropdown.
+  if (query.hasContact && query.reach !== "contact" && query.reach !== "new") common.push("contact_url is not null");
+  if (query.hasCareers && query.reach !== "careers") common.push("recruitment_url is not null");
 
   const keys = query.region === UNMATCHED ? null : regionKeys(query.region);
   const parts: Record<Facet, string> = {
@@ -94,6 +175,7 @@ function filterParts(query: FilterInput) {
     sector: query.sector ? `sector = ${param(query.sector)}` : "true",
     category: query.category ? `category = ${param(query.category)}` : "true",
     city: query.city ? `lower(city) = lower(${param(query.city)})` : "true",
+    form: formGroupSql(query, param),
   };
   return { values, common: common.length ? common.join(" and ") : "true", parts, unsent: query.unsent };
 }
@@ -116,6 +198,8 @@ export type DirectoryFacets = {
   categories: { category: string; total: number }[];
   /** Cities with the most companies under every filter except city. */
   cities: { city: string; total: number }[];
+  /** With a contact page shown: companies per contact form group, under every filter except the groups. */
+  formGroups: Map<string, number>;
   /** Companies matching every filter (except "not contacted yet") that did / did not receive a message. */
   contacted: number;
   notContacted: number;
@@ -127,55 +211,74 @@ export type DirectoryFacets = {
  */
 export async function getDirectoryFacets(query: FilterInput, limits = { categories: 150, cities: 400 }): Promise<DirectoryFacets> {
   const { values, common, parts } = filterParts(query);
+  // The generated SQL and its values identify the filters exactly, including any filter added later.
+  const key = JSON.stringify([common, parts, values, query.unsent, limits]);
+  const [coverage, counts] = await Promise.all([
+    coverageCache.get("all", loadCoverage),
+    facetCache.get(key, () => loadFacetCounts(query, limits)),
+  ]);
+  return { coverage, ...counts };
+}
+
+/** The totals at the top of the directory. Each counts one small index (scripts/add-fast-counts.sql). */
+async function loadCoverage(): Promise<Coverage> {
+  const { rows } = await getPool().query<Coverage>(
+    `select (select count(*)::int from companies) as total,
+            (select count(*)::int from companies where website_url is not null and website_url <> '') as websites,
+            (select count(*)::int from companies where pages_checked_at is not null) as checked,
+            (select count(*)::int from companies where contact_url is not null) as contacts,
+            (select count(*)::int from companies where contact_form = 'form') as forms,
+            (select count(*)::int from companies where contact_form = 'captcha') as captcha,
+            (select count(*)::int from companies where recruitment_url is not null) as careers`,
+  );
+  return rows[0];
+}
+
+async function loadFacetCounts(query: FilterInput, limits: { categories: number; cities: number }): Promise<FacetCounts> {
+  const { values, common, parts } = filterParts(query);
   const unsentMatch = query.unsent ? "not delivered" : "true";
   const { rows } = await getPool().query<{ kind: string; a: string | null; b: string | null; n: number }>(
     `with delivered_ids as (
        select distinct company_external_id from message_sends where status in ${DELIVERED_STATUSES}
      ),
-     -- Not materialized: each count below reads the compact covering index directly, which is faster than a temp copy.
-     base as not materialized (
+     -- With only facet filters, each count below reads the compact covering index directly, faster than a temp copy.
+     -- A keyword, reach or contact/careers filter needs the table itself: find those companies once and count from that copy.
+     base as ${common !== "true" ? "materialized" : "not materialized"} (
        select region_key, industry_key, sector, category, city,
               (${parts.region}) as m_region, (${parts.industry}) as m_industry, (${parts.sector}) as m_sector,
-              (${parts.category}) as m_category, (${parts.city}) as m_city,
+              (${parts.category}) as m_category, (${parts.city}) as m_city, (${parts.form}) as m_form, contact_form,
               external_id in (select company_external_id from delivered_ids) as delivered
        from companies
        where ${common}
      )
      select 'pair' as kind, region_key as a, industry_key as b, count(*)::int as n
-       from base where m_sector and m_category and m_city and ${unsentMatch} group by region_key, industry_key
+       from base where m_sector and m_category and m_city and m_form and ${unsentMatch} group by region_key, industry_key
      union all
      select 'sector', sector, null, count(*)::int
-       from base where m_region and m_industry and m_city and ${unsentMatch} group by sector
+       from base where m_region and m_industry and m_city and m_form and ${unsentMatch} group by sector
      union all
      (select 'category', category, null, count(*)::int
-       from base where m_region and m_industry and m_sector and m_city and ${unsentMatch} and category is not null
+       from base where m_region and m_industry and m_sector and m_city and m_form and ${unsentMatch} and category is not null
        group by category order by 4 desc, 2 limit ${Math.max(1, Math.min(2000, limits.categories))})
      union all
      (select 'city', min(city), null, count(*)::int
-       from base where m_region and m_industry and m_sector and m_category and ${unsentMatch} and city is not null
+       from base where m_region and m_industry and m_sector and m_category and m_form and ${unsentMatch} and city is not null
        group by lower(city) order by 4 desc limit ${Math.max(1, Math.min(2000, limits.cities))})
      union all
      select 'sent', delivered::text, null, count(*)::int
-       from base where m_region and m_industry and m_sector and m_category and m_city group by delivered
+       from base where m_region and m_industry and m_sector and m_category and m_city and m_form group by delivered${
+       contactShown(query)
+         ? `
      union all
-     select 'coverage', key, null, value
-       from (values
-         -- Each total counts one small index (scripts/add-fast-counts.sql), never the whole table.
-         ('total', (select count(*)::int from companies)),
-         ('websites', (select count(*)::int from companies where website_url is not null and website_url <> '')),
-         ('checked', (select count(*)::int from companies where pages_checked_at is not null)),
-         ('contacts', (select count(*)::int from companies where contact_url is not null)),
-         ('forms', (select count(*)::int from companies where contact_form = 'form')),
-         ('captcha', (select count(*)::int from companies where contact_form = 'captcha')),
-         ('careers', (select count(*)::int from companies where recruitment_url is not null))
-       ) as v(key, value)`,
+     select 'form', coalesce(contact_form, 'unchecked'), null, count(*)::int
+       from base where m_region and m_industry and m_sector and m_category and m_city and ${unsentMatch}
+       group by contact_form`
+         : ""
+     }`,
     values,
   );
 
   const pairs = rows.filter((row) => row.kind === "pair");
-  const coverage = Object.fromEntries(
-    rows.filter((row) => row.kind === "coverage").map((row) => [row.a, row.n]),
-  ) as DirectoryFacets["coverage"];
   const count = (region: string, industry: string): number => {
     const provinces: (string | null)[] | null = region === UNMATCHED ? [null] : regionKeys(region);
     let sum = 0;
@@ -188,11 +291,11 @@ export async function getDirectoryFacets(query: FilterInput, limits = { categori
   };
   const sent = new Map(rows.filter((row) => row.kind === "sent").map((row) => [row.a, row.n]));
   return {
-    coverage,
     count,
     sectors: new Map(rows.filter((row) => row.kind === "sector" && row.a).map((row) => [row.a!, row.n])),
     categories: rows.filter((row) => row.kind === "category").map((row) => ({ category: row.a!, total: row.n })),
     cities: rows.filter((row) => row.kind === "city").map((row) => ({ city: row.a!, total: row.n })),
+    formGroups: new Map(rows.filter((row) => row.kind === "form" && row.a).map((row) => [row.a!, row.n])),
     contacted: sent.get("true") ?? 0,
     notContacted: sent.get("false") ?? 0,
   };
