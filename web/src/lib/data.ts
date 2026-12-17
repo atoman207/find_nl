@@ -24,6 +24,8 @@ function sourceOf(externalId: string): Pick<Company, "source" | "source_url"> {
   const osm = /^osm:([nwr])(\d+)$/.exec(externalId);
   if (osm) return { source: "openstreetmap", source_url: `https://www.openstreetmap.org/${OSM_TYPES[osm[1]]}/${osm[2]}` };
   if (/^Q\d+$/.test(externalId)) return { source: "wikidata", source_url: `https://www.wikidata.org/wiki/${externalId}` };
+  // web:<domain> rows were found by scripts/discover-companies.mjs on the company's own website.
+  if (externalId.startsWith("web:")) return { source: "web", source_url: null };
   return { source: externalId.startsWith("osm:") ? "openstreetmap" : "wikidata", source_url: null };
 }
 

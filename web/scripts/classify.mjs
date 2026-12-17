@@ -156,6 +156,8 @@ async function fillIndustries() {
 }
 
 await client.connect();
+// The updates touch most of the table; the default statement timeout is too short for that.
+await client.query("set statement_timeout = 0");
 await fillRegions();
 await fillIndustries();
 const { rows } = await client.query(

@@ -260,6 +260,8 @@ function CompanyModal({ company, summary, onClose }: { company: Company; summary
                 {company.source === "openstreetmap" ? "OpenStreetMap contributors (ODbL)" : "Wikidata"}
               </a>
             </p>
+          ) : company.source === "web" ? (
+            <p className="company-modal-source">Source: company website</p>
           ) : null}
         </div>
       </div>

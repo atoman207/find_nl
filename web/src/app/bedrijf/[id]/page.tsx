@@ -207,6 +207,8 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
             {company.source === "openstreetmap" ? "OpenStreetMap contributors (ODbL)" : "Wikidata"}
           </a>
         </p>
+      ) : company.source === "web" ? (
+        <p className="text-xs text-muted">Source: company website</p>
       ) : null}
       <div className="flex flex-wrap gap-3 text-sm">
         {company.region_key ? (
