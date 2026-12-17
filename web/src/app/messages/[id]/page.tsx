@@ -16,8 +16,7 @@ const PLATFORM_LABEL: Record<string, string> = {
 };
 
 export default async function MessagePage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
-  const send = await getSend((await params).id);
+  const [, send] = await Promise.all([requireUser(), getSend((await params).id)]);
   if (!send) notFound();
   const sender = send.sender;
 

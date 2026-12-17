@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Form from "next/form";
 import Link from "next/link";
 import { CompanyCard, toOutboxCompany } from "@/components/company-card";
 import { CompanyList } from "@/components/company-list";
@@ -12,7 +13,7 @@ import { CONTACT_GROUPS, CONTACT_GROUP_LABEL, DEFAULT_PAGE_SIZE, PAGE_SIZES, REA
 import { getSenderProfile } from "@/lib/messages";
 import { SECTORS } from "@/lib/sectors";
 import type { CompanyQuery } from "@/lib/types";
-import { requireUser } from "@/lib/users";
+import { currentUserId, requireUser } from "@/lib/users";
 import regionCredits from "../../public/regions/credits.json";
 
 const credits = regionCredits as Record<string, { subject: string; author: string; license: string; source: string }>;
@@ -23,7 +24,7 @@ function companyLabel(count: number) {
 
 function Chip({ href, selected, title, detail }: { href: string; selected: boolean; title: string; detail: string }) {
   return (
-    <Link href={href} aria-current={selected ? "true" : undefined} className="chip text-left">
+    <Link scroll={false} href={href} aria-current={selected ? "true" : undefined} className="chip text-left">
       <span className="block text-sm font-semibold">{title}</span>
       <span className="chip-detail block text-xs">{detail}</span>
     </Link>
@@ -41,13 +42,20 @@ export default async function Home({
 }) {
   const query = parseCompanyQuery(await searchParams, { pageSize: DEFAULT_PAGE_SIZE });
 
-  // Queries in parallel: names (cached), one page of companies, and every count on the page in one statement (cached).
-  // They start before the account is looked up, which saves a database round trip; the proxy already checked the session.
-  const directory = Promise.all([getDirectoryCatalog(), listCompanies(query, { withTotal: false }), getDirectoryFacets(query)]);
+  // Queries in parallel: names (cached), one page of companies, every count on the page in one statement (cached) and
+  // the sender's message template. They start before the account is looked up (the signed session cookie already
+  // names it), so the page costs one database round trip; requireUser() still decides whether it may be shown.
+  const userId = await currentUserId();
+  const directory = Promise.all([
+    getDirectoryCatalog(),
+    listCompanies(query, { withTotal: false }),
+    getDirectoryFacets(query),
+    userId ? getSenderProfile(userId) : null,
+  ]);
   directory.catch(() => {}); // Handled below; this only keeps a failure during the account lookup from going unhandled.
   const user = await requireUser();
-  const loaded = await Promise.all([directory, getSenderProfile(user.id)])
-    .then(([[catalog, listing, facets], template]) => [catalog, listing, facets, template] as const)
+  const loaded = await directory
+    .then(async ([catalog, listing, facets, template]) => [catalog, listing, facets, template ?? (await getSenderProfile(user.id))] as const)
     .catch((error: unknown) => (error instanceof Error ? error : new Error("The database could not be read.")));
   if (loaded instanceof Error) {
     return (
@@ -133,7 +141,7 @@ export default async function Home({
           <p className="hero-kicker">Netherlands company directory</p>
           <h1 className="hero-title">{formatCount(coverage.total)} companies, by region and sector</h1>
           <div className="coverage-tabs" role="tablist" aria-label="Directory coverage">
-            <Link
+            <Link scroll={false}
               href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: false, unsent: false, page: undefined })}
               className="coverage-tab"
               role="tab"
@@ -143,7 +151,7 @@ export default async function Home({
               <span className="coverage-tab-value">{formatCount(coverage.total)}</span>
               <span className="coverage-tab-note">All records in the directory</span>
             </Link>
-            <Link
+            <Link scroll={false}
               href={directoryHref({ ...kept, reach: "checked", hasContact: false, hasCareers: false, page: undefined })}
               className="coverage-tab"
               role="tab"
@@ -153,7 +161,7 @@ export default async function Home({
               <span className="coverage-tab-value">{formatCount(coverage.websites)}</span>
               <span className="coverage-tab-note">{formatCount(coverage.checked)} sites checked</span>
             </Link>
-            <Link
+            <Link scroll={false}
               href={directoryHref({ ...kept, reach: "", hasContact: true, hasCareers: false, page: undefined })}
               className="coverage-tab"
               role="tab"
@@ -163,7 +171,7 @@ export default async function Home({
               <span className="coverage-tab-value">{formatCount(coverage.contacts)}</span>
               <span className="coverage-tab-note">{percent(coverage.contacts, coverage.checked)} of checked sites</span>
             </Link>
-            <Link
+            <Link scroll={false}
               href={directoryHref({ ...kept, reach: "form", hasContact: false, hasCareers: false, page: undefined })}
               className="coverage-tab"
               role="tab"
@@ -173,7 +181,7 @@ export default async function Home({
               <span className="coverage-tab-value">{formatCount(coverage.forms)}</span>
               <span className="coverage-tab-note">{formatCount(coverage.captcha)} with CAPTCHA</span>
             </Link>
-            <Link
+            <Link scroll={false}
               href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: true, page: undefined })}
               className="coverage-tab"
               role="tab"
@@ -184,13 +192,13 @@ export default async function Home({
               <span className="coverage-tab-note">Companies with a careers page</span>
             </Link>
           </div>
-          <form action="/" method="get" className="hero-search">
+          <Form action="/" scroll={false} className="hero-search">
             <input name="q" defaultValue={query.q} placeholder="Search a company name or what it does" className="field" />
             <KeptFields query={query} omit={["q"]} />
             <button type="submit" className="btn">
               Search
             </button>
-          </form>
+          </Form>
         </div>
         <div className="hero-mosaic" aria-hidden="true">
           {["PV27", "PV28", "PV23", "PV26"].map((key, index) => (
@@ -207,7 +215,7 @@ export default async function Home({
           <p className="text-sm text-muted">Pick a province. Numbers follow the other filters.</p>
         </div>
         <div className="region-grid">
-          <Link
+          <Link scroll={false}
             href={directoryHref({ ...kept, region: "", city: "", page: undefined })}
             aria-current={!query.region || query.region === "NL01" ? "true" : undefined}
             className="region-card region-card-all"
@@ -220,7 +228,7 @@ export default async function Home({
           {provinces.map((region) => {
             const credit = credits[region.cbs_key];
             return (
-              <Link
+              <Link scroll={false}
                 key={region.cbs_key}
                 href={directoryHref({ ...kept, region: region.cbs_key, city: "", page: undefined })}
                 aria-current={query.region === region.cbs_key ? "true" : undefined}
@@ -265,7 +273,7 @@ export default async function Home({
           <p className="text-sm text-muted">Pick a sector, then narrow it to a category.</p>
         </div>
         <div className="sector-grid">
-          <Link
+          <Link scroll={false}
             href={directoryHref({ ...kept, sector: "", category: "", page: undefined })}
             aria-current={!query.sector ? "true" : undefined}
             className="sector-card"
@@ -280,7 +288,7 @@ export default async function Home({
             const selected = query.sector === sector.name;
             if (!count && !selected) return null;
             return (
-              <Link
+              <Link scroll={false}
                 key={sector.name}
                 href={directoryHref({ ...kept, sector: selected ? "" : sector.name, category: "", page: undefined })}
                 aria-current={selected ? "true" : undefined}
@@ -345,10 +353,10 @@ export default async function Home({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="view-toggle" role="group" aria-label="Company view">
-                <Link href={directoryHref({ ...kept, view: "card", page: query.page })} aria-current={query.view === "card" ? "true" : undefined}>
+                <Link scroll={false} href={directoryHref({ ...kept, view: "card", page: query.page })} aria-current={query.view === "card" ? "true" : undefined}>
                   Cards
                 </Link>
-                <Link href={directoryHref({ ...kept, view: "list", page: query.page })} aria-current={query.view === "list" ? "true" : undefined}>
+                <Link scroll={false} href={directoryHref({ ...kept, view: "list", page: query.page })} aria-current={query.view === "list" ? "true" : undefined}>
                   List
                 </Link>
               </div>
@@ -391,7 +399,7 @@ export default async function Home({
 
           <nav className="flex items-center justify-between gap-3 text-sm">
             {listing.page > 1 ? (
-              <Link href={directoryHref({ ...kept, page: listing.page - 1 })} className="pager text-sm">
+              <Link href={`${directoryHref({ ...kept, page: listing.page - 1 })}#companies-title`} className="pager text-sm">
                 Previous
               </Link>
             ) : (
@@ -401,7 +409,7 @@ export default async function Home({
               Page {formatCount(listing.page)} of {formatCount(pageCount)}
             </span>
             {listing.page < pageCount ? (
-              <Link href={directoryHref({ ...kept, page: listing.page + 1 })} className="pager text-sm">
+              <Link href={`${directoryHref({ ...kept, page: listing.page + 1 })}#companies-title`} className="pager text-sm">
                 Next
               </Link>
             ) : (
@@ -479,7 +487,7 @@ function FilterBar({
   clearHref: string | null;
 }) {
   return (
-    <form action="/" method="get" className="panel filter-bar">
+    <Form action="/" scroll={false} className="panel filter-bar">
       <div className="filter-grid">
         <label className="filter-field">
           <span>City</span>
@@ -537,11 +545,11 @@ function FilterBar({
           Apply filters
         </button>
         {clearHref ? (
-          <Link href={clearHref} className="text-sm font-medium text-accent">
+          <Link scroll={false} href={clearHref} className="text-sm font-medium text-accent">
             Clear all filters
           </Link>
         ) : null}
       </div>
-    </form>
+    </Form>
   );
 }

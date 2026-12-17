@@ -40,10 +40,28 @@ function toUser(row: UserRow): User {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Every page needs the signed-in account. The database is a long round trip away, so accounts are kept in memory
+// for a short while; any change to an account calls forgetUser() so it shows at once on this server.
+const USER_TTL_MS = 30_000;
+const userCache = new Map<string, { at: number; user: Promise<User | null> }>();
+
+/** Drops cached accounts (one, or all) after an account was changed, so the next page reads it fresh. */
+export function forgetUser(id?: string) {
+  if (id) userCache.delete(id);
+  else userCache.clear();
+}
+
 export async function getUserById(id: string) {
   if (!UUID_RE.test(id)) return null;
-  const { rows } = await getPool().query<UserRow>(`select ${USER_COLUMNS} from users where id = $1`, [id]);
-  return rows[0] ? toUser(rows[0]) : null;
+  const cached = userCache.get(id);
+  if (cached && Date.now() - cached.at < USER_TTL_MS) return cached.user;
+  const user = getPool()
+    .query<UserRow>(`select ${USER_COLUMNS} from users where id = $1`, [id])
+    .then(({ rows }) => (rows[0] ? toUser(rows[0]) : null));
+  userCache.set(id, { at: Date.now(), user });
+  user.catch(() => userCache.delete(id));
+  if (userCache.size > 500) userCache.delete(userCache.keys().next().value!);
+  return user;
 }
 
 export async function getUserWithPassword(email: string) {
@@ -59,9 +77,17 @@ export async function getPasswordHash(id: string) {
   return rows[0]?.password_hash ?? null;
 }
 
+/**
+ * The signed-in account's id, read from the signed session cookie without a database query, so a page can start
+ * its own queries while the account is looked up. requireUser() still decides whether the page may be shown.
+ */
+export const currentUserId = cache(async (): Promise<string | null> => {
+  return sessionUserId((await cookies()).get(SESSION_COOKIE)?.value);
+});
+
 /** The signed-in user, or null. Cached for the duration of one request. */
 export const getCurrentUser = cache(async (): Promise<User | null> => {
-  const id = sessionUserId((await cookies()).get(SESSION_COOKIE)?.value);
+  const id = await currentUserId();
   return id ? getUserById(id) : null;
 });
 

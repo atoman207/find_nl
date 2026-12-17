@@ -21,4 +21,14 @@ export function personalise(text: string, companyName: string) {
   return text.replace(/\{\s*(company|bedrijf)\s*\}/gi, companyName);
 }
 
-export const dateTimeFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+/** Every time on the site is shown in Japan Standard Time, the same on the server and in the browser. */
+export const TIME_ZONE = "Asia/Tokyo";
+const jstFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: TIME_ZONE });
+
+/** Formats a date and time in JST, e.g. "17 Dec 2026, 13:05 JST". */
+export const dateTimeFormat = {
+  format(value: Date | string | number) {
+    const date = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(date.getTime()) ? "–" : `${jstFormat.format(date)} JST`;
+  },
+};

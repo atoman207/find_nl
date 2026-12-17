@@ -1,6 +1,7 @@
 import { getPool } from "@/lib/db";
 import { EMPTY_SENDER, type SendOutcome, type SenderDetails } from "@/lib/contact-form";
 import { invalidateDirectoryCounts } from "@/lib/data";
+import { dateTimeFormat } from "@/lib/send-status";
 import type { User } from "@/lib/users";
 
 export type SendRecordStatus = "sent" | "unconfirmed" | "failed" | "manual";
@@ -133,7 +134,7 @@ export function claimSend(externalId: string) {
 
 /** The error answered when a company already received a message. */
 export function alreadySentError(delivery: Delivery) {
-  const when = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" }).format(delivery.at);
+  const when = dateTimeFormat.format(delivery.at);
   return {
     error: `Already contacted by ${delivery.userName} on ${when}. Messages are not sent twice.`,
     alreadySent: { userName: delivery.userName, at: delivery.at, status: delivery.status },
@@ -228,13 +229,15 @@ export async function getSendSummaries(externalIds: string[]) {
   return result;
 }
 
-export async function listSendsForCompany(externalId: string) {
+/** A company's messages, newest first, by the company's id (read together with the company itself). */
+export async function listSendsForCompanyId(companyId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(companyId)) return [];
   const { rows } = await getPool().query<SendRecord>(
     `select ${SEND_COLUMNS}
      from message_sends m left join companies c on c.external_id = m.company_external_id
-     where m.company_external_id = $1
+     where m.company_external_id = (select external_id from companies where id = $1)
      order by m.created_at desc`,
-    [externalId],
+    [companyId],
   );
   return rows;
 }

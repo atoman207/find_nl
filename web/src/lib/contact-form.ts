@@ -148,22 +148,187 @@ function assertWebUrl(url: string) {
   return parsed;
 }
 
+/**
+ * Loads a page. Redirects are followed one by one so that cookies set on the way (a cookie wall's "Save" answer
+ * usually redirects) are kept, and so that no redirect can lead to a private address.
+ */
 async function request(url: string, init: RequestInit & { cookies?: string; timeout?: number } = {}): Promise<Page> {
-  assertWebUrl(url);
   const { cookies, timeout, ...rest } = init;
-  const headers = new Headers(rest.headers);
-  headers.set("user-agent", USER_AGENT);
-  if (!headers.has("accept")) headers.set("accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
-  headers.set("accept-language", "nl-NL,nl;q=0.9,en;q=0.8");
-  if (cookies) headers.set("cookie", cookies);
-  const response = await fetch(url, { ...rest, headers, redirect: "follow", signal: AbortSignal.timeout(timeout ?? TIMEOUT_MS) });
-  const text = await response.text();
-  return {
-    url: response.url || url,
-    status: response.status,
-    html: text.slice(0, 2_000_000),
-    cookies: mergeCookies(init.cookies ?? "", response.headers),
-  };
+  const signal = AbortSignal.timeout(timeout ?? TIMEOUT_MS);
+  const start = assertWebUrl(url);
+  let jar = cookies ?? "";
+  let current = url;
+  let method = (rest.method ?? "GET").toUpperCase();
+  let body = rest.body;
+  for (let hop = 0; ; hop += 1) {
+    const target = assertWebUrl(current);
+    const headers = new Headers(rest.headers);
+    headers.set("user-agent", USER_AGENT);
+    // A browser's Accept header. Offering JSON here made some sites (Duda, Jetpack) answer with a variant without the form.
+    if (!headers.has("accept")) headers.set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    headers.set("accept-language", "nl-NL,nl;q=0.9,en;q=0.8");
+    // Cookies only go back to the site they belong to.
+    const ownSite = sameSite(start, target);
+    if (jar && ownSite) headers.set("cookie", jar);
+    const response = await fetch(current, { ...rest, method, body, headers, redirect: "manual", signal });
+    if (ownSite) jar = mergeCookies(jar, response.headers);
+    const location = response.headers.get("location");
+    if (response.status >= 300 && response.status < 400 && location && hop < 8) {
+      await response.body?.cancel().catch(() => {});
+      current = new URL(location, current).href;
+      if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+      }
+      continue;
+    }
+    const text = await response.text();
+    return { url: current, status: response.status, html: text.slice(0, 2_000_000), cookies: jar };
+  }
+}
+
+/** A short reason for a network failure ("fetch failed" says nothing). */
+function networkProblem(error: unknown) {
+  if (!(error instanceof Error)) return String(error);
+  if (error.name === "TimeoutError" || error.name === "AbortError") return "The site did not answer in time.";
+  const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+  const code = cause?.code ?? "";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "The website's address could not be found (DNS).";
+  if (code === "ECONNREFUSED") return "The website refused the connection.";
+  if (code === "ECONNRESET" || code === "UND_ERR_SOCKET") return "The website closed the connection.";
+  if (code === "UND_ERR_CONNECT_TIMEOUT") return "The site did not answer in time.";
+  if (/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) return "The website's security certificate is not valid.";
+  if (error.message === "fetch failed") return `The website could not be loaded${code ? ` (${code})` : cause?.message ? ` (${cause.message})` : ""}.`;
+  return error.message;
+}
+
+/* ------------------------------------------------------------------ cookie consent */
+
+/**
+ * The cookies common consent tools store after "Accept all" / "Save". Sent with every page request, as if the
+ * visitor had already clicked "Save" in the cookie banner, so sites that only show their content after consent
+ * show it straight away.
+ */
+export const CONSENT_COOKIES = [
+  "cookieconsent_status=allow", // Osano Cookie Consent
+  "cookie_notice_accepted=true", // Cookie Notice (WordPress)
+  "viewed_cookie_policy=yes", // CookieYes / GDPR Cookie Consent (WordPress)
+  "cookielawinfo-checkbox-necessary=yes",
+  "cookielawinfo-checkbox-functional=yes",
+  "cookielawinfo-checkbox-analytics=yes",
+  "cookielawinfo-checkbox-advertisement=yes",
+  "cmplz_banner-status=dismissed", // Complianz
+  "cmplz_functional=allow",
+  "cmplz_preferences=allow",
+  "cmplz_statistics=allow",
+  "cmplz_marketing=allow",
+  "CookieConsent={stamp:%27-1%27%2Cnecessary:true%2Cpreferences:true%2Cstatistics:true%2Cmarketing:true%2Cmethod:%27explicit%27%2Cver:1}", // Cookiebot
+  "moove_gdpr_popup=%7B%22strict%22%3A%221%22%2C%22thirdparty%22%3A%221%22%2C%22advanced%22%3A%221%22%7D", // GDPR Cookie Compliance
+  "cookie-agreed=2", // Drupal EU Cookie Compliance
+  "cookies_accepted=1",
+  "cookies-accepted=1",
+  "cookie_consent=1",
+  "cookieconsent=true",
+  "cookiesAccepted=true",
+].join("; ");
+
+const CONSENT_RE = /(cookie|consent|toestemming|gdpr|\bavg\b)/i;
+const ACCEPT_RE = /(accept|akkoord|toestaan|allow|agree|opslaan|save|bewaar|bevestig|ga verder|doorgaan|continue|^\s*ok\s*$|^\s*ja\b)/i;
+const DECLINE_RE =
+  /(weiger|reject|decline|deny|alleen (noodzakelijk|functioneel|essentieel)|only (necessary|essential|required)|niet akkoord|instellingen|settings|manage|customi[sz]e|beheer|aanpassen|lees meer|more info|meer informatie)/i;
+
+export type ConsentAction = { url: string; method: "GET" | "POST"; values: [string, string][] };
+
+/**
+ * On a cookie wall (a consent screen in place of the page) or a server-rendered cookie banner: the request that
+ * clicks its "Save" / "Accept" button, with every cookie category ticked. Null when the page has none.
+ */
+export function findConsentAction(html: string, pageUrl: string): ConsentAction | null {
+  if (!CONSENT_RE.test(html)) return null;
+  const root = parse(html, { comment: false });
+  const buttonText = (button: HTMLElement) =>
+    clean(button.tagName === "INPUT" ? button.getAttribute("value") : button.textContent) ||
+    button.getAttribute("aria-label") ||
+    button.getAttribute("value") ||
+    button.getAttribute("name") ||
+    "";
+  for (const form of root.querySelectorAll("form")) {
+    if (!CONSENT_RE.test(form.outerHTML.slice(0, 6000))) continue;
+    // Search, newsletter, login and contact forms are not consent forms.
+    if (form.querySelector("textarea, input[type=email], input[type=password], input[type=search]")) continue;
+    const buttons = form.querySelectorAll("button, input[type=submit]").filter((button) => button.getAttribute("type") !== "button");
+    const accept =
+      buttons.find((button) => ACCEPT_RE.test(buttonText(button)) && !DECLINE_RE.test(buttonText(button))) ??
+      (buttons.length === 1 && !DECLINE_RE.test(buttonText(buttons[0])) ? buttons[0] : null);
+    if (!accept) continue;
+    const values: [string, string][] = [];
+    const radios = new Set<string>();
+    for (const input of form.querySelectorAll("input, select")) {
+      const name = input.getAttribute("name");
+      if (!name || input.hasAttribute("disabled")) continue;
+      const type = (input.getAttribute("type") ?? (input.tagName === "SELECT" ? "select" : "text")).toLowerCase();
+      if (["submit", "button", "image", "reset"].includes(type)) continue;
+      if (type === "checkbox") {
+        // "Accept all": every cookie category on.
+        values.push([name, input.getAttribute("value") ?? "on"]);
+      } else if (type === "radio") {
+        const value = input.getAttribute("value") ?? "on";
+        if (!radios.has(name) && /^(1|yes|ja|true|on|all|accept\w*|allow\w*)$/i.test(value)) {
+          radios.add(name);
+          values.push([name, value]);
+        }
+      } else if (type === "select") {
+        const option = input.querySelector("option[selected]") ?? input.querySelector("option");
+        if (option) values.push([name, option.getAttribute("value") ?? clean(option.textContent)]);
+      } else {
+        values.push([name, input.getAttribute("value") ?? ""]);
+      }
+    }
+    const name = accept.getAttribute("name");
+    if (name) values.push([name, accept.getAttribute("value") ?? ""]);
+    const action = form.getAttribute("action");
+    let url: string;
+    try {
+      url = action && !/^\s*javascript:/i.test(action) ? new URL(action, pageUrl).href : pageUrl;
+    } catch {
+      continue;
+    }
+    return { url, method: (form.getAttribute("method") ?? "get").toUpperCase() === "POST" ? "POST" : "GET", values };
+  }
+  // A consent link, such as <a href="?cookies=accept">Accepteren</a>.
+  for (const link of root.querySelectorAll("a[href]")) {
+    const href = link.getAttribute("href") ?? "";
+    const text = clean(link.textContent);
+    if (!CONSENT_RE.test(href) || !ACCEPT_RE.test(text) || DECLINE_RE.test(text) || /^\s*(#|javascript:|mailto:)/i.test(href)) continue;
+    try {
+      const url = new URL(href, pageUrl);
+      if (/^https?:$/.test(url.protocol) && sameSite(new URL(pageUrl), url)) return { url: url.href, method: "GET", values: [] };
+    } catch {
+      // Not a usable link.
+    }
+  }
+  return null;
+}
+
+/** Clicks "Save" / "Accept" on a cookie wall, then loads the wanted page again with the consent cookies. */
+async function passCookieWall(page: Page, wanted: string, timeout?: number): Promise<Page | null> {
+  const action = findConsentAction(page.html, page.url);
+  if (!action) return null;
+  try {
+    const headers = { referer: page.url, origin: new URL(page.url).origin };
+    let answer: Page;
+    if (action.method === "GET") {
+      const url = new URL(action.url);
+      for (const [key, value] of action.values) url.searchParams.append(key, value);
+      answer = await request(url.href, { headers, cookies: page.cookies, timeout });
+    } else {
+      answer = await request(action.url, { method: "POST", body: encode(action.values, false), headers, cookies: page.cookies, timeout });
+    }
+    // The wall usually sends the visitor back to the page; load it either way with the consent cookies.
+    return await request(wanted, { cookies: answer.cookies, timeout });
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ parsing */
@@ -177,12 +342,19 @@ function clean(value: string | undefined | null) {
     .trim();
 }
 
-function labelFor(control: HTMLElement, root: HTMLElement) {
-  const id = control.getAttribute("id");
-  if (id) {
-    const label = root.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`);
-    if (label) return clean(label.textContent);
+/** Label text by the id it points at. Ids are compared as text: building a CSS selector from them breaks on ids with "]" or "\". */
+function labelsById(root: HTMLElement) {
+  const labels = new Map<string, string>();
+  for (const label of root.querySelectorAll("label")) {
+    const target = label.getAttribute("for");
+    if (target && !labels.has(target)) labels.set(target, clean(label.textContent));
   }
+  return labels;
+}
+
+function labelFor(control: HTMLElement, labels: Map<string, string>) {
+  const id = control.getAttribute("id");
+  if (id && labels.has(id)) return labels.get(id)!;
   let node: HTMLElement | null = control.parentNode as HTMLElement | null;
   for (let depth = 0; node && depth < 4; depth += 1) {
     if (node.tagName === "LABEL") return clean(node.textContent);
@@ -246,7 +418,7 @@ function classify(control: HTMLElement, tag: FormField["tag"], type: string, hin
   return "unknown";
 }
 
-function readFields(form: HTMLElement, root: HTMLElement): FormField[] {
+function readFields(form: HTMLElement, labels: Map<string, string>): FormField[] {
   const fields: FormField[] = [];
   for (const control of form.querySelectorAll("input, textarea, select")) {
     const tag = control.tagName.toLowerCase() as FormField["tag"];
@@ -255,7 +427,7 @@ function readFields(form: HTMLElement, root: HTMLElement): FormField[] {
     const type = (tag === "input" ? control.getAttribute("type") || "text" : tag).toLowerCase();
     if (["submit", "button", "image", "reset"].includes(type)) continue;
     if (control.hasAttribute("disabled")) continue;
-    const label = labelFor(control, root);
+    const label = labelFor(control, labels);
     const hint = [
       name,
       control.getAttribute("id"),
@@ -333,9 +505,16 @@ function detectPlatform(form: HTMLElement, fields: FormField[]): FoundForm["plat
 /** Reads a page and returns its best contact form, or null when the page has none in its HTML. */
 export function findContactForm(html: string, pageUrl: string): FoundForm | null {
   const root = parse(html, { comment: false });
+  const labels = labelsById(root);
   let best: { form: HTMLElement; fields: FormField[]; score: number } | null = null;
   for (const form of root.querySelectorAll("form")) {
-    const fields = readFields(form, root);
+    let fields: FormField[];
+    try {
+      fields = readFields(form, labels);
+    } catch {
+      // One malformed form (a newsletter box, a search bar) must not hide the contact form next to it.
+      continue;
+    }
     const score = scoreForm(fields, form.outerHTML.slice(0, 4000));
     if (!best || score > best.score) best = { form, fields, score };
   }
@@ -640,28 +819,42 @@ function safeForm(page: Page) {
 const TRANSIENT = /timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
 
 /** One retry for network hiccups and busy servers (HTTP 429, 502, 503, 504). */
-async function requestWithRetry(url: string) {
+async function requestWithRetry(url: string, cookies: string) {
   try {
-    const page = await request(url);
+    const page = await request(url, { cookies });
     if (![429, 502, 503, 504].includes(page.status)) return page;
   } catch (error) {
     const text = error instanceof Error ? `${error.name} ${error.message} ${String((error as { cause?: { code?: string } }).cause?.code ?? "")}` : "";
     if (!TRANSIENT.test(text)) throw error;
   }
   await new Promise((resolve) => setTimeout(resolve, 1500));
-  return request(url, { timeout: 20_000 });
+  return request(url, { timeout: 20_000, cookies });
+}
+
+/** Loads a page and finds its form, first clicking "Save" on a cookie wall when the page shows one instead. */
+async function loadWithForm(url: string, cookies: string, first: boolean) {
+  let page = first ? await requestWithRetry(url, cookies) : await request(url, { timeout: 8_000, cookies });
+  let form = page.status < 400 ? safeForm(page) : null;
+  if (!form) {
+    const passed = await passCookieWall(page, url, first ? undefined : 8_000);
+    if (passed) {
+      page = passed;
+      form = passed.status < 400 ? safeForm(passed) : null;
+    }
+  }
+  return { page, form };
 }
 
 /** Opens a page and, when the form is on a linked contact page or the home page, goes there. */
 async function resolveContactPage(url: string) {
-  const page = await requestWithRetry(url);
-  const form = page.status < 400 ? safeForm(page) : null;
+  const { page, form } = await loadWithForm(url, CONSENT_COOKIES, true);
   if (form) return { page, form };
+  let cookies = page.cookies;
   for (const target of contactTargets(page.status < 400 ? page.html : "", page.url || url)) {
     try {
-      const next = await request(target, { timeout: 8_000 });
-      const found = next.status < 400 ? safeForm(next) : null;
-      if (found) return { page: next, form: found };
+      const next = await loadWithForm(target, cookies, false);
+      cookies = next.page.cookies;
+      if (next.form) return next;
     } catch {
       // Try the next contact link.
     }
@@ -712,7 +905,6 @@ export async function sendContactMessage(url: string, sender: SenderDetails, com
     const result = readResult(response, page.url);
     return { ...base, ...result, httpStatus: response.status };
   } catch (error) {
-    const message = error instanceof Error ? (error.name === "TimeoutError" ? "The site did not answer in time." : error.message) : String(error);
-    return { ...base, detail: message };
+    return { ...base, detail: networkProblem(error) };
   }
 }

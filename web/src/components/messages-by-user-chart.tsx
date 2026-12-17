@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { formatCount } from "@/lib/format";
+import { dateTimeFormat } from "@/lib/send-status";
 import type { UserSummary } from "@/lib/users";
 
-const dateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const dateFormat = dateTimeFormat;
 
 /** Horizontal bar chart of delivered messages per account, administrators included. */
 export function MessagesByUserChart({ users, currentUserId }: { users: UserSummary[]; currentUserId: string }) {

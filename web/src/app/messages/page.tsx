@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Form from "next/form";
 import Link from "next/link";
 import { formatCount } from "@/lib/format";
 import { listSends, sendCounts } from "@/lib/messages";
@@ -26,7 +27,6 @@ export default async function MessagesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireUser();
   const params = await searchParams;
   const filter = {
     userId: /^[0-9a-f-]{36}$/i.test(param(params.user)) ? param(params.user) : "",
@@ -35,7 +35,8 @@ export default async function MessagesPage({
     page: Math.max(1, Number.parseInt(param(params.page), 10) || 1),
     pageSize: PAGE_SIZE,
   };
-  const [{ rows, total }, counts, users] = await Promise.all([listSends(filter), sendCounts(), listUsers()]);
+  // The account check runs together with the queries: one database round trip.
+  const [, { rows, total }, counts, users] = await Promise.all([requireUser(), listSends(filter), sendCounts(), listUsers()]);
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const href = (change: Partial<typeof filter>) => {
     const next = { ...filter, page: 1, ...change };
@@ -59,7 +60,7 @@ export default async function MessagesPage({
         </p>
       </div>
 
-      <form action="/messages" method="get" className="flex flex-wrap items-center gap-2">
+      <Form action="/messages" scroll={false} className="flex flex-wrap items-center gap-2">
         <input name="q" defaultValue={filter.q} placeholder="Company name" className="field" />
         <select name="user" defaultValue={filter.userId} className="field">
           <option value="">All accounts</option>
@@ -79,7 +80,7 @@ export default async function MessagesPage({
         <button type="submit" className="btn">
           Apply
         </button>
-      </form>
+      </Form>
 
       {rows.length > 0 ? (
         <div className="list-table">

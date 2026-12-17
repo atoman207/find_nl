@@ -4,15 +4,15 @@ import { CreateUserForm, UserActions } from "@/app/admin/users/admin-forms";
 import { Avatar } from "@/components/avatar";
 import { MessagesByUserChart } from "@/components/messages-by-user-chart";
 import { formatCount } from "@/lib/format";
+import { dateTimeFormat } from "@/lib/send-status";
 import { listUsers, requireAdmin } from "@/lib/users";
 
 export const metadata: Metadata = { title: "Manage users · Netherlands companies" };
 
-const dateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const dateFormat = dateTimeFormat;
 
 export default async function AdminUsersPage() {
-  const admin = await requireAdmin();
-  const users = await listUsers();
+  const [admin, users] = await Promise.all([requireAdmin(), listUsers()]);
 
   return (
     <main className="page-shell">

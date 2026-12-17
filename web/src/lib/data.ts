@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { getPool } from "@/lib/db";
 import type { SendRecordStatus, SendSummary } from "@/lib/messages";
 import type { Company, CompanyQuery, Industry, Reach, Region } from "@/lib/types";
@@ -6,6 +7,25 @@ const COMPANY_COLUMNS = `id, external_id, name, logo_url, website_url, email, ph
   region_key, region_name, region_inferred, industry_key, industry_title, industry_label, industry_inferred, category, sector,
   hero_image_url, social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source,
   source_url`;
+
+// The directory listing reads only what a card, a row and the detail window show. The database is a long round
+// trip away and, after a pause, sends only about 14 KB before it waits for an acknowledgement: a page of 24 full rows
+// went just over that and took two round trips. The source link is rebuilt from external_id instead of being read.
+const LIST_FIELDS = [
+  "id", "external_id", "name", "logo_url", "website_url", "email", "phone", "street_address", "postcode", "city",
+  "region_key", "region_name", "industry_key", "industry_title", "category", "sector", "hero_image_url",
+  "social_linkedin", "social_youtube", "contact_url", "recruitment_url", "contact_form", "site_description",
+];
+
+const OSM_TYPES: Record<string, string> = { n: "node", w: "way", r: "relation" };
+
+/** The data source of a listed company and its page there, from its external id ("osm:n123" or "Q123"). */
+function sourceOf(externalId: string): Pick<Company, "source" | "source_url"> {
+  const osm = /^osm:([nwr])(\d+)$/.exec(externalId);
+  if (osm) return { source: "openstreetmap", source_url: `https://www.openstreetmap.org/${OSM_TYPES[osm[1]]}/${osm[2]}` };
+  if (/^Q\d+$/.test(externalId)) return { source: "wikidata", source_url: `https://www.wikidata.org/wiki/${externalId}` };
+  return { source: externalId.startsWith("osm:") ? "openstreetmap" : "wikidata", source_url: null };
+}
 
 /** Filter value for companies whose region or industry could not be matched. */
 export const UNMATCHED = "none";
@@ -323,14 +343,9 @@ const SORT_SQL: Record<CompanyQuery["sort"], string> = {
   city: "lower(city) asc nulls last, name asc, id asc",
 };
 
+/** Latest attempt and latest delivery of a listed company, packed in one value (null when never contacted). */
 type SendRow = {
-  sent_by: string | null;
-  sent_at: Date | null;
-  sent_status: SendRecordStatus | null;
-  sent_count: number | null;
-  last_by: string | null;
-  last_at: Date | null;
-  last_status: SendRecordStatus | null;
+  sends: [string, string, SendRecordStatus, string | null, string | null, SendRecordStatus | null, number | null] | null;
 };
 
 /**
@@ -342,16 +357,17 @@ export async function listCompanies(query: CompanyQuery, options: { withTotal?: 
   const filters = companyFilters(query);
   const n = filters.values.length;
   const order = SORT_SQL[query.sort] ?? SORT_SQL.name;
-  const pageQuery = getPool().query<Company & SendRow>(
+  const pageQuery = getPool().query<Omit<Company, "source" | "source_url" | "industry_label" | "region_inferred" | "industry_inferred"> & SendRow>(
     `with page as (
-       select ${COMPANY_COLUMNS}, row_number() over (order by ${order}) as ordinal
+       select ${LIST_FIELDS.join(", ")}, row_number() over (order by ${order}) as ordinal
        from companies
        where ${filters.text}
        order by ${order}
        offset $${n + 1} limit $${n + 2}
      )
-     select page.*, d.user_name as sent_by, d.created_at as sent_at, d.status as sent_status, d.total::int as sent_count,
-            l.user_name as last_by, l.created_at as last_at, l.status as last_status
+     select ${LIST_FIELDS.map((field) => `page.${field}`).join(", ")},
+            case when l.created_at is null then null
+                 else json_build_array(l.user_name, l.created_at, l.status, d.user_name, d.created_at, d.status, d.total) end as sends
      from page
      left join lateral (
        select x.user_name, x.created_at, x.status, count(*) over () as total
@@ -376,17 +392,17 @@ export async function listCompanies(query: CompanyQuery, options: { withTotal?: 
   const [{ rows }, totalResult] = await Promise.all([pageQuery, totalQuery]);
 
   const summaries = new Map<string, SendSummary>();
-  const companies: Company[] = rows.map((row) => {
-    const { sent_by, sent_at, sent_status, sent_count, last_by, last_at, last_status, ...company } = row;
-    delete (company as { ordinal?: unknown }).ordinal;
-    if (last_at && last_status) {
-      summaries.set(company.external_id, {
+  const companies: Company[] = rows.map(({ sends, ...row }) => {
+    if (sends) {
+      const [lastBy, lastAt, lastStatus, sentBy, sentAt, sentStatus, sentCount] = sends;
+      summaries.set(row.external_id, {
         delivered:
-          sent_at && sent_status ? { userName: sent_by ?? "", at: sent_at, status: sent_status, count: sent_count ?? 1 } : null,
-        last: { userName: last_by ?? "", at: last_at, status: last_status },
+          sentAt && sentStatus ? { userName: sentBy ?? "", at: new Date(sentAt), status: sentStatus, count: Number(sentCount ?? 1) } : null,
+        last: { userName: lastBy ?? "", at: new Date(lastAt), status: lastStatus },
       });
     }
-    return company;
+    // Not read for the listing: rebuilt or left empty (the company page reads them in full).
+    return { ...row, ...sourceOf(row.external_id), industry_label: null, region_inferred: false, industry_inferred: false };
   });
   return {
     companies,
@@ -440,8 +456,9 @@ export async function getHeroState(id: string) {
   return rows[0] ?? null;
 }
 
-export async function getCompany(id: string) {
+/** One company by id. Shared within a request, so the page and its title read it once. */
+export const getCompany = cache(async (id: string) => {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
   const { rows } = await getPool().query<Company>(`select ${COMPANY_COLUMNS} from companies where id = $1`, [id]);
   return rows[0] ?? null;
-}
+});

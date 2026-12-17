@@ -8,9 +8,9 @@ import { OutboxProvider, SendOneButton } from "@/components/outbox";
 import { trackActivity } from "@/lib/activity";
 import { getCompany } from "@/lib/data";
 import { directoryHref, hostname, pageLabel, socialLinks } from "@/lib/format";
-import { getSenderProfile, listSendsForCompany } from "@/lib/messages";
+import { getSenderProfile, listSendsForCompanyId } from "@/lib/messages";
 import { STATUS_LABEL, STATUS_TONE, dateTimeFormat } from "@/lib/send-status";
-import { requireUser } from "@/lib/users";
+import { currentUserId, requireUser } from "@/lib/users";
 
 export async function generateMetadata({
   params,
@@ -22,16 +22,23 @@ export async function generateMetadata({
 }
 
 export default async function CompanyPage({ params }: { params: Promise<{ id: string }> }) {
-  const user = await requireUser();
-  const company = await getCompany((await params).id);
+  const id = (await params).id;
+  const userId = await currentUserId();
+  // Everything in one database round trip: the account, the company, its message history and the sender's template.
+  const [user, company, sends, template] = await Promise.all([
+    requireUser(),
+    getCompany(id),
+    listSendsForCompanyId(id),
+    userId ? getSenderProfile(userId) : Promise.resolve(null),
+  ]);
   if (!company) notFound();
   trackActivity(user, "Viewed a company", company.name);
-  const [sends, template] = await Promise.all([listSendsForCompany(company.external_id), getSenderProfile(user.id)]);
+  const senderTemplate = template ?? (await getSenderProfile(user.id));
   const links = socialLinks(company);
   const site = hostname(company.website_url);
 
   return (
-    <OutboxProvider template={template}>
+    <OutboxProvider template={senderTemplate}>
     <main className="page-shell max-w-3xl">
       <Link href="/" className="text-sm font-medium text-accent">
         Directory

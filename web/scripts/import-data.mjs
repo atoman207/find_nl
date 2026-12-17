@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
+import { dropRemovedCompanies } from "./removed-companies.mjs";
 
 const CBS_INDUSTRY = "https://opendata.cbs.nl/ODataApi/OData/81589NED";
 const CBS_REGION = "https://opendata.cbs.nl/ODataApi/OData/81578NED";
@@ -768,6 +769,7 @@ async function main() {
       [companies.map((row) => row.external_id)],
     );
     console.log(`removed ${removed.rowCount} Wikidata companies that are no longer in the source`);
+    await dropRemovedCompanies(client);
     await client.query("commit");
     try {
       await client.query("notify pgrst, 'reload schema'");

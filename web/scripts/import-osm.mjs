@@ -3,6 +3,7 @@
 // Run after import-data.mjs: that script recreates the companies table.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import pg from "pg";
+import { dropRemovedCompanies } from "./removed-companies.mjs";
 
 // overpass-api.de is listed twice so it gets two of every three attempts.
 const OVERPASS = [
@@ -439,6 +440,7 @@ async function main() {
        select ${columns.join(", ")} from osm_import
        on conflict (external_id) do update set ${updates.join(", ")}, updated_at = now()`,
     );
+    await dropRemovedCompanies(client);
     await client.query("commit");
     console.log(`removed ${removed.rowCount} OpenStreetMap rows that are no longer in the source`);
   } catch (error) {

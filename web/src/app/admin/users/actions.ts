@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { recordActivity } from "@/lib/activity";
 import { getPool } from "@/lib/db";
 import { hashPassword, passwordProblem } from "@/lib/password";
-import { getUserById, requireAdmin } from "@/lib/users";
+import { forgetUser, getUserById, requireAdmin } from "@/lib/users";
 
 export type AdminState = { ok: string; error: string };
 
@@ -36,6 +36,7 @@ export async function deleteUser(formData: FormData) {
   if (!target) return;
   // Sent-message history keeps the sender's name and email after the account is gone.
   await getPool().query(`delete from users where id = $1`, [id]);
+  forgetUser(id);
   await recordActivity(admin, "Deleted an account", target.email);
   revalidatePath("/admin/users");
 }
@@ -61,6 +62,7 @@ export async function changeRole(formData: FormData) {
   const target = await getUserById(id);
   if (!target) return;
   await getPool().query(`update users set role = $2, updated_at = now() where id = $1`, [id, role]);
+  forgetUser(id);
   await recordActivity(admin, "Changed a role", `${target.email} → ${role}`);
   revalidatePath("/admin/users");
 }

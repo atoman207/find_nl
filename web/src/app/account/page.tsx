@@ -2,20 +2,19 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { logout } from "@/app/login/actions";
 import { Avatar } from "@/components/avatar";
-import { listActivities, recordActivity } from "@/lib/activity";
-import { requireUser } from "@/lib/users";
+import { recordAndListActivities } from "@/lib/activity";
+import { dateTimeFormat as timeFormat } from "@/lib/send-status";
+import { currentUserId, requireUser } from "@/lib/users";
 
 export const metadata: Metadata = { title: "My page · Netherlands companies" };
 
-const timeFormat = new Intl.DateTimeFormat("en-GB", {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
 export default async function AccountPage() {
-  const user = await requireUser();
-  await recordActivity(user, "Opened My page");
-  const activities = await listActivities(user.id);
+  // The account check, recording this visit and reading the activity list share one database round trip.
+  const userId = await currentUserId();
+  const [user, activities] = await Promise.all([
+    requireUser(),
+    userId ? recordAndListActivities(userId, "Opened My page") : [],
+  ]);
 
   return (
     <main className="page-shell account-shell">

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { recordActivity } from "@/lib/activity";
 import { getPool } from "@/lib/db";
 import { hashPassword, passwordProblem, verifyPassword } from "@/lib/password";
-import { getPasswordHash, requireUser } from "@/lib/users";
+import { forgetUser, getPasswordHash, requireUser } from "@/lib/users";
 
 export type FormState = { ok: string; error: string };
 
@@ -15,6 +15,7 @@ export async function updateAvatar(_state: FormState, formData: FormData): Promi
   const user = await requireUser();
   if (formData.get("remove") === "1") {
     await getPool().query(`update users set avatar = null, avatar_type = null, avatar_updated_at = now() where id = $1`, [user.id]);
+    forgetUser(user.id);
     await recordActivity(user, "Removed avatar");
     revalidatePath("/", "layout");
     return { ok: "Your picture was removed.", error: "" };
@@ -28,6 +29,7 @@ export async function updateAvatar(_state: FormState, formData: FormData): Promi
     `update users set avatar = $2, avatar_type = $3, avatar_updated_at = now(), updated_at = now() where id = $1`,
     [user.id, bytes, file.type],
   );
+  forgetUser(user.id);
   await recordActivity(user, "Changed avatar");
   revalidatePath("/", "layout");
   return { ok: "Your picture was updated.", error: "" };
@@ -39,6 +41,7 @@ export async function updateUsername(_state: FormState, formData: FormData): Pro
   if (!username) return { ok: "", error: "Enter a username." };
   if (username.length > 60) return { ok: "", error: "The username can have at most 60 characters." };
   await getPool().query(`update users set username = $2, updated_at = now() where id = $1`, [user.id, username]);
+  forgetUser(user.id);
   await recordActivity({ ...user, username }, "Changed username", `${user.username} → ${username}`);
   revalidatePath("/", "layout");
   return { ok: "Your username was saved.", error: "" };

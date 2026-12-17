@@ -281,6 +281,119 @@ await check("a slow first answer is retried once", async () => {
   }
 });
 
+// Runs fn(baseUrl) against a one-off local site served by handler.
+async function withSite(handler, fn) {
+  const site = createServer(handler);
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  try {
+    await fn(`http://127.0.0.1:${site.address().port}`);
+  } finally {
+    site.close();
+  }
+}
+
+const html = (response, body, headers = {}) => {
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8", ...headers });
+  response.end(body);
+};
+const cookieOf = (request) => request.headers.cookie ?? "";
+const CONTACT_FORM = PAGES["/generic"].replace("/generic-submit", "/ok");
+const THANKS = page(`<div class="success">Bedankt voor uw bericht!</div>`);
+
+await check("cookie wall: clicks “Voorkeuren opslaan”, keeps the cookie through the redirect and sends", async () => {
+  let consent = null;
+  let posted = false;
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    const agreed = /site_consent=yes/.test(cookieOf(request));
+    if (request.method === "POST" && url.pathname === "/cookie-save") {
+      consent = new URLSearchParams((await readBody(request)).toString());
+      const ok = consent.get("choice") === "save";
+      response.writeHead(302, { location: consent.get("return") || "/", "set-cookie": ok ? "site_consent=yes; Path=/; HttpOnly" : "site_consent=no; Path=/" });
+      return response.end();
+    }
+    if (request.method === "POST" && url.pathname === "/ok") {
+      await readBody(request);
+      posted = agreed;
+      return html(response, agreed ? THANKS : page(`<p class="error">Er is een fout opgetreden</p>`));
+    }
+    if (!agreed) {
+      return html(
+        response,
+        page(`<div class="cookiewall"><h1>Wij gebruiken cookies</h1>
+          <form action="/cookie-save" method="post"><input type="hidden" name="return" value="${url.pathname}">
+            <label><input type="checkbox" name="cat[]" value="statistics"> Statistieken</label>
+            <label><input type="checkbox" name="cat[]" value="marketing"> Marketing</label>
+            <button type="submit" name="choice" value="reject">Weigeren</button>
+            <button type="submit" name="choice" value="save">Voorkeuren opslaan</button>
+          </form></div>`),
+      );
+    }
+    return html(response, CONTACT_FORM);
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(consent?.get("choice"), "save", "the Save button must be pressed, not Weigeren");
+    assert.deepEqual(consent.getAll("cat[]"), ["statistics", "marketing"], "every cookie category is ticked");
+    assert.ok(posted, "the message is posted with the consent cookie");
+  });
+});
+
+await check("consent cookies are sent up front, so a banner-gated form shows at once", async () => {
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "POST") {
+      await readBody(request);
+      return html(response, THANKS);
+    }
+    const allowed = /cookieconsent_status=allow/.test(cookieOf(request));
+    return html(response, allowed || url.pathname !== "/contact" ? CONTACT_FORM : page(`<div id="cookie-notice">Accept cookies to see the form</div>`));
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.match(outcome.formUrl, /\/contact$/);
+  });
+});
+
+await check("a label id with ] or \\ does not hide the form", async () => {
+  await withSite(async (request, response) => {
+    if (request.method === "POST") {
+      await readBody(request);
+      return html(response, THANKS);
+    }
+    return html(
+      response,
+      CONTACT_FORM.replace('<form action="/ok"', `<form id="x"><label for='odd]id\\'>Zoek</label><input id='odd]id\\' name="s"></form><form action="/ok"`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+  });
+});
+
+await check("asks for HTML like a browser (sites that serve a form-less page to JSON clients)", async () => {
+  await withSite(async (request, response) => {
+    if (request.method === "POST") {
+      await readBody(request);
+      return html(response, THANKS);
+    }
+    return html(response, /json/.test(request.headers.accept ?? "") ? page(`<p>Contact</p>`) : CONTACT_FORM);
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+  });
+});
+
+await check("private addresses are refused outside tests", async () => {
+  delete process.env.CONTACT_FORM_ALLOW_PRIVATE;
+  try {
+    const { inspectContactPage } = await import("../src/lib/contact-form.ts");
+    await assert.rejects(() => inspectContactPage("http://127.0.0.1:9/contact"), /private address/);
+  } finally {
+    process.env.CONTACT_FORM_ALLOW_PRIVATE = "1";
+  }
+});
+
 server.close();
 console.log(failures ? `\n${failures} failed` : "\nAll passed");
 process.exit(failures ? 1 : 0);

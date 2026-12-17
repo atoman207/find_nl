@@ -1850,3 +1850,8 @@ body.modal-open {
 .user-chart-row:focus-visible .user-chart-tip {
   display: flex;
 }
+
+/* The pager jumps to the results heading; keep it clear of the sticky site header. */
+#companies-title {
+  scroll-margin-top: 6rem;
+}

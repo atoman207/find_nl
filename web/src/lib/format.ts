@@ -13,7 +13,8 @@ export function pageLabel(url: string | null) {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
     const path = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/$/, "");
-    return `${host}${path}`;
+    // Keep "#contact" so a contact section on a one-page site reads as such.
+    return `${host}${path}${/^#(contact|kontakt)/i.test(parsed.hash) ? parsed.hash : ""}`;
   } catch {
     return url;
   }

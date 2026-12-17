@@ -16,7 +16,7 @@ export function PageSizeSelect({ value, options }: { value: number; options: { s
           const option = options.find((item) => item.size === Number(event.target.value));
           if (!option || option.size === value) return;
           clearOutboxSelection();
-          router.push(option.href);
+          router.push(option.href, { scroll: false });
         }}
       >
         {options.map((option) => (
