@@ -105,39 +105,70 @@ export async function saveSenderProfile(userId: string, sender: SenderDetails) {
   );
 }
 
-export type Delivery = { userName: string; at: Date; status: SendRecordStatus };
+export type Delivery = {
+  userName: string;
+  at: Date;
+  status: SendRecordStatus;
+  /** The company that received it, when it is another company on the same website. */
+  via: string | null;
+  siteKey: string | null;
+};
 
-/** The latest message a company received (sent, submitted or sent by hand), if any. Such a company is not sent another. */
-export async function getDelivery(externalId: string): Promise<Delivery | null> {
-  const { rows } = await getPool().query<{ user_name: string; created_at: Date; status: SendRecordStatus }>(
-    `select user_name, created_at, status
+/**
+ * The latest message (sent, submitted or sent by hand) to this company or to any company on the same website, if any.
+ * Companies on one site share its contact form, so such a company is not sent another.
+ */
+export async function getDelivery(company: { external_id: string; site_key: string | null }): Promise<Delivery | null> {
+  const { rows } = await getPool().query<{
+    user_name: string;
+    created_at: Date;
+    status: SendRecordStatus;
+    company_external_id: string;
+    company_name: string;
+    site_key: string | null;
+  }>(
+    `select user_name, created_at, status, company_external_id, company_name, site_key
      from message_sends
-     where company_external_id = $1 and status = any($2)
+     where (company_external_id = $1 or ($2::text is not null and site_key = $2::text)) and status = any($3)
      order by created_at desc
      limit 1`,
-    [externalId, DELIVERED],
+    [company.external_id, company.site_key, DELIVERED],
   );
-  return rows[0] ? { userName: rows[0].user_name, at: rows[0].created_at, status: rows[0].status } : null;
-}
-
-// Companies being sent to right now on this server, so two users (or two tabs) cannot send to one company at once.
-const sending = new Set<string>();
-
-/** Reserves a company for one send. Returns a release function, or null when a send to it is already running. */
-export function claimSend(externalId: string) {
-  if (sending.has(externalId)) return null;
-  sending.add(externalId);
-  return () => {
-    sending.delete(externalId);
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    userName: row.user_name,
+    at: row.created_at,
+    status: row.status,
+    via: row.company_external_id === company.external_id ? null : row.company_name,
+    siteKey: row.site_key,
   };
 }
 
-/** The error answered when a company already received a message. */
+// Sites being sent to right now on this server, so two users (or two tabs) cannot send to one site at once.
+const sending = new Set<string>();
+
+/**
+ * Reserves a company's website (or the company, when it has none) for one send. Returns a release function, or null
+ * when a send to it is already running.
+ */
+export function claimSend(company: { external_id: string; site_key: string | null }) {
+  const key = company.site_key ? `site:${company.site_key}` : `company:${company.external_id}`;
+  if (sending.has(key)) return null;
+  sending.add(key);
+  return () => {
+    sending.delete(key);
+  };
+}
+
+/** The error answered when a company, or its website, already received a message. */
 export function alreadySentError(delivery: Delivery) {
   const when = dateTimeFormat.format(delivery.at);
   return {
-    error: `Already contacted by ${delivery.userName} on ${when}. Messages are not sent twice.`,
-    alreadySent: { userName: delivery.userName, at: delivery.at, status: delivery.status },
+    error: delivery.via
+      ? `This website${delivery.siteKey ? ` (${delivery.siteKey})` : ""} was already messaged by ${delivery.userName} on ${when}, for ${delivery.via}. Messages are not sent twice to one site.`
+      : `Already contacted by ${delivery.userName} on ${when}. Messages are not sent twice.`,
+    alreadySent: { userName: delivery.userName, at: delivery.at, status: delivery.status, via: delivery.via },
   };
 }
 
@@ -182,7 +213,14 @@ export async function recordSend(input: {
 
 export type SendSummary = {
   /** The latest successful (or manual) send, if any. */
-  delivered: { userName: string; at: Date; status: SendRecordStatus; count: number } | null;
+  delivered: {
+    userName: string;
+    at: Date;
+    status: SendRecordStatus;
+    count: number;
+    /** Set when the message went to another company on the same website. */
+    via?: string | null;
+  } | null;
   /** The latest attempt of any kind. */
   last: { userName: string; at: Date; status: SendRecordStatus };
 };
@@ -276,4 +314,30 @@ export async function sendCounts() {
     `select status, count(*)::int as total from message_sends group by status`,
   );
   return Object.fromEntries(rows.map((row) => [row.status, row.total])) as Partial<Record<SendRecordStatus, number>>;
+}
+
+export type SendDayCount = {
+  userId: string;
+  day: string;
+  successful: number;
+  failed: number;
+  total: number;
+};
+
+/** Daily send counts per account, in Japan time, for the admin charts. */
+export async function listSendDays(days = 365): Promise<SendDayCount[]> {
+  const { rows } = await getPool().query<SendDayCount>(
+    `select m.user_id::text as "userId",
+            to_char((m.created_at at time zone 'Asia/Tokyo'), 'YYYY-MM-DD') as day,
+            count(*) filter (where m.status in ('sent', 'unconfirmed', 'manual'))::int as successful,
+            count(*) filter (where m.status = 'failed')::int as failed,
+            count(*)::int as total
+     from message_sends m
+     where m.user_id is not null
+       and m.created_at >= (now() - ($1::int * interval '1 day'))
+     group by 1, 2
+     order by 2`,
+    [Math.max(1, Math.min(730, days))],
+  );
+  return rows;
 }

@@ -31,6 +31,9 @@ const SET_ASIDE_REASON: Record<string, string> = {
   unreachable: "The website could not be loaded at the last check.",
 };
 
+/** A selected company that (or whose website) already received a message. */
+type Contacted = { userName: string; at: string; count: number; via?: string | null };
+
 type OutboxState = {
   selected: Map<string, OutboxCompany>;
   toggle: (company: OutboxCompany, on?: boolean) => void;
@@ -310,7 +313,9 @@ function SendDialog({
 }) {
   const router = useRouter();
   const [phase, setPhase] = useState<"confirm" | "sending" | "done">("confirm");
-  const [contacted, setContacted] = useState<Record<string, { userName: string; at: string; count: number }> | null>(null);
+  const [contacted, setContacted] = useState<Record<string, Contacted> | null>(null);
+  // Each selected company's website: companies on one site share its contact form and get one message.
+  const [sites, setSites] = useState<Record<string, string>>({});
   const [skipUnsendable, setSkipUnsendable] = useState(true);
   const [results, setResults] = useState<Record<string, Result>>({});
   const [openRow, setOpenRow] = useState<string | null>(null);
@@ -330,8 +335,10 @@ function SendDialog({
       body: JSON.stringify({ companyIds: companies.map((company) => company.id) }),
     })
       .then((response) => response.json())
-      .then((data: { contacted?: Record<string, { userName: string; at: string; count: number }> }) => {
-        if (!cancelled) setContacted(data.contacted ?? {});
+      .then((data: { contacted?: Record<string, Contacted>; sites?: Record<string, string> }) => {
+        if (cancelled) return;
+        setSites(data.sites ?? {});
+        setContacted(data.contacted ?? {});
       })
       .catch(() => !cancelled && setContacted({}));
     return () => {
@@ -339,11 +346,25 @@ function SendDialog({
     };
   }, [companies]);
 
-  // Companies that already received a message are always left out: a company is never messaged twice.
-  const recipients = useMemo(
-    () => (contacted ? companies.filter((company) => !contacted[company.id]) : companies),
-    [companies, contacted],
-  );
+  // Companies whose website already received a message are always left out, and of several selected companies on one
+  // website only the first is sent to: a site is never messaged twice.
+  const { recipients, sameSite } = useMemo(() => {
+    const fresh = contacted ? companies.filter((company) => !contacted[company.id]) : companies;
+    const firstOnSite = new Map<string, OutboxCompany>();
+    const kept: OutboxCompany[] = [];
+    const skipped: { company: OutboxCompany; sentWith: OutboxCompany; site: string }[] = [];
+    for (const company of fresh) {
+      const site = sites[company.id];
+      const first = site ? firstOnSite.get(site) : undefined;
+      if (site && first) {
+        skipped.push({ company, sentWith: first, site });
+        continue;
+      }
+      if (site) firstOnSite.set(site, company);
+      kept.push(company);
+    }
+    return { recipients: kept, sameSite: skipped };
+  }, [companies, contacted, sites]);
   const alreadyContacted = contacted ? companies.filter((company) => contacted[company.id]) : [];
   const unsendable = recipients.filter((company) => company.contactForm && SET_ASIDE_REASON[company.contactForm]);
   const automatic = skipUnsendable ? recipients.filter((company) => !unsendable.includes(company)) : recipients;
@@ -545,9 +566,26 @@ function SendDialog({
                   {alreadyContacted.slice(0, 8).map((company) => (
                     <li key={company.id}>
                       {company.name} — by {contacted[company.id].userName}, {dateTimeFormat.format(new Date(contacted[company.id].at))}
+                      {contacted[company.id].via ? ` (same website, messaged for ${contacted[company.id].via})` : ""}
                     </li>
                   ))}
                   {alreadyContacted.length > 8 ? <li>…and {alreadyContacted.length - 8} more</li> : null}
+                </ul>
+              </div>
+            ) : null}
+            {sameSite.length > 0 ? (
+              <div className="notice notice-warn flex flex-col gap-2">
+                <p className="text-sm font-semibold">
+                  {sameSite.length} selected compan{sameSite.length === 1 ? "y shares its" : "ies share their"} website with another
+                  selected company and will be skipped. Each website gets one message.
+                </p>
+                <ul className="text-sm">
+                  {sameSite.slice(0, 8).map(({ company, sentWith, site }) => (
+                    <li key={company.id}>
+                      {company.name} — {site}, sent with {sentWith.name}
+                    </li>
+                  ))}
+                  {sameSite.length > 8 ? <li>…and {sameSite.length - 8} more</li> : null}
                 </ul>
               </div>
             ) : null}

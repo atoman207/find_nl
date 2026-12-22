@@ -80,8 +80,10 @@ export type FoundForm = {
   action: string;
   method: "GET" | "POST";
   enctype: string;
-  platform: "contact-form-7" | "elementor" | "gravity-forms" | "wpforms" | "generic";
+  platform: "contact-form-7" | "elementor" | "gravity-forms" | "wpforms" | "odoo" | "generic";
   captcha: string | null;
+  /** Odoo website forms are sent by the page's script to /website/form/<model>, with the page's CSRF token. */
+  odoo?: { model: string; csrf: string | null };
   fields: FormField[];
   submitter: { name: string; value: string } | null;
 };
@@ -499,6 +501,7 @@ function detectPlatform(form: HTMLElement, fields: FormField[]): FoundForm["plat
     return "gravity-forms";
   }
   if (/wpforms/.test(cls)) return "wpforms";
+  if (form.getAttribute("data-model_name") && /\/website\/form/.test(form.getAttribute("action") ?? "")) return "odoo";
   return "generic";
 }
 
@@ -531,15 +534,23 @@ export function findContactForm(html: string, pageUrl: string): FoundForm | null
     (/recaptcha|hcaptcha|turnstile/i.test(html) ? html.match(CAPTCHA_RE) : null) ??
     (antiSpam ? [`anti-spam question “${antiSpam.label.slice(0, 80)}”`] : null);
   const button = form.querySelector("button[name], input[type=submit][name]");
+  const platform = detectPlatform(form, fields);
   return {
     pageUrl,
     action,
-    method: method === "GET" && detectPlatform(form, fields) === "generic" ? "GET" : "POST",
+    method: method === "GET" && platform === "generic" ? "GET" : "POST",
     enctype: form.getAttribute("enctype") ?? "application/x-www-form-urlencoded",
-    platform: detectPlatform(form, fields),
+    platform,
     captcha: captchaMatch ? captchaMatch[0] : null,
     fields,
     submitter: button ? { name: button.getAttribute("name") ?? "", value: button.getAttribute("value") ?? "" } : null,
+    odoo:
+      platform === "odoo"
+        ? {
+            model: form.getAttribute("data-model_name") ?? "",
+            csrf: html.match(/csrf_token["']?\s*[:=]\s*["']([^"']{16,})["']/)?.[1] ?? null,
+          }
+        : undefined,
   };
 }
 
@@ -566,9 +577,48 @@ export function composedMessage(sender: SenderDetails, companyName: string) {
   return body ? `${body}\n\n${extra}` : extra;
 }
 
+/** Answers for a question asked with several checkboxes ("How can we help?"): the most general one is ticked. */
+const GENERAL_CHOICE = ["anders", "overig", "other", "algemeen", "general", "vraag", "question", "informatie", "contact", "op elk moment", "any time"];
+
+/**
+ * For checkboxes that share a name (one question with several answers): the one box to tick. A required question
+ * gets one answer, the most general; ticking them all made sites reject the form.
+ */
+function checkboxChoices(fields: FormField[]) {
+  const groups = new Map<string, FormField[]>();
+  for (const field of fields) {
+    if (field.type !== "checkbox" || field.kind === "honeypot") continue;
+    groups.set(field.name, [...(groups.get(field.name) ?? []), field]);
+  }
+  const chosen = new Map<string, FormField | null>();
+  for (const [name, group] of groups) {
+    if (group.length < 2) continue;
+    if (!group.some((field) => field.required)) {
+      chosen.set(name, null);
+      continue;
+    }
+    const text = (field: FormField) => `${field.label} ${field.value}`.toLowerCase();
+    const general = GENERAL_CHOICE.map((word) => group.find((field) => text(field).includes(word))).find(Boolean);
+    chosen.set(name, general ?? group[0]);
+  }
+  return chosen;
+}
+
+/** In a required list such as "Location" or "Store": the option named after the company, when there is one. */
+function optionForCompany(field: FormField, companyName: string) {
+  const name = companyName.toLowerCase().replace(/\s+/g, " ").trim();
+  if (name.length < 3) return null;
+  const match = field.options.find((option) => {
+    const label = option.label.toLowerCase().replace(/\s+/g, " ").trim();
+    return option.value.trim() !== "" && label.length >= 3 && (label.includes(name) || name.includes(label));
+  });
+  return match?.value ?? null;
+}
+
 /** Decides what goes into each field. Returns the values and the fields that could not be filled. */
 export function fillForm(form: FoundForm, sender: SenderDetails, companyName: string) {
   const fullName = [sender.firstName, sender.lastName].filter(Boolean).join(" ");
+  const checkboxGroups = checkboxChoices(form.fields);
   const hasFirst = form.fields.some((field) => field.kind === "firstName");
   const hasLast = form.fields.some((field) => field.kind === "lastName");
   const values: [string, string][] = [];
@@ -640,10 +690,12 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
             : sender.country || "Nederland";
         break;
       case "consent":
-        value = field.value || "1";
-        break;
       case "checkbox":
-        value = field.required ? field.value || "1" : null;
+        if (checkboxGroups.has(field.name)) {
+          value = checkboxGroups.get(field.name) === field ? field.value || "1" : null;
+        } else {
+          value = field.kind === "consent" || field.required ? field.value || "1" : null;
+        }
         break;
       default:
         if (
@@ -656,7 +708,7 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
         if (field.type === "radio") {
           if (field.required && !radioDone.has(field.name)) value = field.value;
         } else if (field.tag === "select") {
-          value = field.required ? pickOption(field, []) : null;
+          value = field.required ? (optionForCompany(field, companyName) ?? pickOption(field, [])) : null;
         } else if (field.required) {
           value = field.type === "number" ? "1" : field.type === "date" ? new Date().toISOString().slice(0, 10) : "-";
         }
@@ -681,22 +733,45 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
 
 /* ------------------------------------------------------------------ result reading */
 
-function readResult(page: Page, formUrl: string): { status: SendStatus; detail: string } {
+/** Why Contact Form 7 refused a message, for its status codes. */
+const CF7_STATUS: Record<string, string> = {
+  mail_failed:
+    "The site accepted the form, but its own email system failed to pass the message on (Contact Form 7 “mail_failed”). " +
+    "The fault is on the company's website: send it by email or by hand instead.",
+  spam: "The site's spam filter refused the message (Contact Form 7 “spam”). Send it by email or by hand instead.",
+  aborted: "The site stopped the message before sending it (Contact Form 7 “aborted”).",
+};
+
+function readResult(page: Page, formUrl: string, platform: FoundForm["platform"]): { status: SendStatus; detail: string } {
   const body = page.html;
+  if (platform === "odoo") {
+    const odoo = readOdooResult(body);
+    if (odoo) return odoo;
+  }
   if (body.trimStart().startsWith("{")) {
     try {
       const json = JSON.parse(body) as Record<string, unknown>;
       const status = String(json.status ?? "");
       const message = clean(String(json.message ?? (json.data as Record<string, unknown> | undefined)?.message ?? ""));
       if (status === "mail_sent" || json.success === true) return { status: "sent", detail: message || "The site confirmed the message." };
+      if (CF7_STATUS[status]) return { status: "failed", detail: CF7_STATUS[status] };
+      if (status === "validation_failed" && Array.isArray(json.invalid_fields)) {
+        const fields = (json.invalid_fields as { field?: string; message?: string }[])
+          .map((field) => `${field.field ?? "?"}: ${clean(field.message ?? "")}`)
+          .join("; ");
+        return { status: "failed", detail: `The site refused some fields: ${fields || message}` };
+      }
       if (status) return { status: "failed", detail: `${status.replace(/_/g, " ")}${message ? `: ${message}` : ""}` };
       if (json.success === false) return { status: "failed", detail: message || "The site rejected the message." };
     } catch {
       // Not JSON after all: read it as HTML below.
     }
   }
-  if (page.status >= 400) return { status: "failed", detail: `The site answered HTTP ${page.status}.` };
   const text = clean(body.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " "));
+  if (page.status >= 400) {
+    const said = text.slice(0, 160);
+    return { status: "failed", detail: `The site answered HTTP ${page.status}${said ? `: “${said}”` : "."}` };
+  }
   const success = body.match(SUCCESS_RE);
   const error = body.match(ERROR_RE);
   if (success && !error) return { status: "sent", detail: `Confirmation on the page: “${success[0]}”.` };
@@ -708,6 +783,27 @@ function readResult(page: Page, formUrl: string): { status: SendStatus; detail: 
     return { status: "failed", detail: `The site rejected the form: “${text.slice(Math.max(0, at - 40), at + 120).trim()}”` };
   }
   return { status: "unconfirmed", detail: "The form was submitted, but the site showed no clear confirmation." };
+}
+
+/** Odoo answers {"id": 12} once the message is saved, and {"error": …} or {"error_fields": …} when it is not. */
+function readOdooResult(body: string): { status: SendStatus; detail: string } | null {
+  const trimmed = body.trim();
+  if (trimmed === "false") return { status: "failed", detail: "The site (Odoo) refused the form." };
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const json = JSON.parse(trimmed) as { id?: unknown; error?: unknown; error_fields?: unknown };
+    if (json.id !== undefined && json.id !== null && json.id !== false) {
+      return { status: "sent", detail: "The site saved the message (Odoo website form)." };
+    }
+    if (json.error_fields) {
+      const fields = Array.isArray(json.error_fields) ? json.error_fields : Object.keys(json.error_fields as object);
+      return { status: "failed", detail: `The site refused these fields: ${fields.map(String).join(", ")}.` };
+    }
+    if (json.error) return { status: "failed", detail: `The site refused the form: ${clean(String(json.error)).slice(0, 200)}` };
+  } catch {
+    // Not JSON: read it as a page.
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ submitting */
@@ -742,6 +838,17 @@ async function submit(form: FoundForm, values: [string, string][], cookies: stri
       method: "POST",
       body: encode(ajax, true),
       headers: { ...headers, accept: "application/json", "x-requested-with": "XMLHttpRequest" },
+      cookies,
+    });
+  }
+  if (form.platform === "odoo" && form.odoo?.model && /^[a-z0-9_.]+$/i.test(form.odoo.model)) {
+    // What the page's own script sends: the fields as multipart form data, with the CSRF token, to /website/form/<model>.
+    const csrf = form.odoo.csrf;
+    const data = csrf && !values.some(([key]) => key === "csrf_token") ? [...values, ["csrf_token", csrf] as [string, string]] : values;
+    return request(`${origin}/website/form/${form.odoo.model}`, {
+      method: "POST",
+      body: encode(data, true),
+      headers: { ...headers, accept: "application/json, text/javascript, */*; q=0.01", "x-requested-with": "XMLHttpRequest" },
       cookies,
     });
   }
@@ -902,7 +1009,7 @@ export async function sendContactMessage(url: string, sender: SenderDetails, com
       };
     }
     const response = await submit(form, values, page.cookies);
-    const result = readResult(response, page.url);
+    const result = readResult(response, page.url, form.platform);
     return { ...base, ...result, httpStatus: response.status };
   } catch (error) {
     return { ...base, detail: networkProblem(error) };

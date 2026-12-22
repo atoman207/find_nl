@@ -12,7 +12,13 @@ import type { Company } from "@/lib/types";
 
 /** Who sent a company a message, as shown in the directory. Dates arrive as Date or ISO string. */
 export type ModalSummary = {
-  delivered: { userName: string; at: Date | string; status: keyof typeof STATUS_LABEL; count: number } | null;
+  delivered: {
+    userName: string;
+    at: Date | string;
+    status: keyof typeof STATUS_LABEL;
+    count: number;
+    via?: string | null;
+  } | null;
   last: { userName: string; at: Date | string; status: keyof typeof STATUS_LABEL };
 };
 
@@ -212,7 +218,9 @@ function CompanyModal({ company, summary, onClose }: { company: Company; summary
               <>
                 <strong>{STATUS_LABEL[delivered.status]}</strong> by <strong>{delivered.userName}</strong> on{" "}
                 {dateTimeFormat.format(new Date(delivered.at))}
-                {delivered.count > 1 ? ` (${delivered.count} messages)` : ""}. A second message will not be sent.
+                {delivered.count > 1 ? ` (${delivered.count} messages)` : ""}
+                {delivered.via ? <>, through the same website, for {delivered.via}</> : null}. A second message will not be
+                sent to this website.
               </>
             ) : summary?.last ? (
               <>

@@ -17,11 +17,13 @@ export async function POST(request: Request) {
   const company = body.companyId ? await getCompany(body.companyId) : null;
   if (!company) return NextResponse.json({ error: "Company not found." }, { status: 404 });
 
-  // A company receives one message: never send again once anyone has sent it one.
-  const release = claimSend(company.external_id);
-  if (!release) return NextResponse.json({ error: "A message to this company is being sent right now." }, { status: 409 });
+  // A website receives one message: never send again once anyone has messaged this company or its website.
+  const release = claimSend(company);
+  if (!release) {
+    return NextResponse.json({ error: "A message to this company's website is being sent right now." }, { status: 409 });
+  }
   try {
-    const delivery = await getDelivery(company.external_id);
+    const delivery = await getDelivery(company);
     if (delivery) return NextResponse.json(alreadySentError(delivery), { status: 409 });
     return await send(company, user, batchId);
   } finally {

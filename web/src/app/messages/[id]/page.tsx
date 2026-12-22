@@ -12,6 +12,7 @@ const PLATFORM_LABEL: Record<string, string> = {
   elementor: "Elementor form (WordPress)",
   "gravity-forms": "Gravity Forms (WordPress)",
   wpforms: "WPForms (WordPress)",
+  odoo: "Odoo website form",
   generic: "HTML form",
 };
 

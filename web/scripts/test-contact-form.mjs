@@ -52,6 +52,27 @@ const PAGES = {
       <input name="name"><input type="email" name="email"><textarea name="message"></textarea><button>Send</button>
     </form>`),
   "/none": page(`<p>Bel ons op 010-1234567 of mail info@example.nl</p>`),
+  // An Odoo website form, as on homemadeby.nl: its script posts to /website/form/crm.lead with the CSRF token.
+  "/odoo": page(`
+    <script>var odoo = { csrf_token: 'tok123abc456def789o1829049100' };</script>
+    <form id="contactus_form" action="/website/form/" method="post" enctype="multipart/form-data" data-model_name="crm.lead">
+      <label for="o1">Naam *</label><input id="o1" name="contact_name" required="1">
+      <label for="o2">E-mailadres *</label><input id="o2" type="email" name="email_from" required="1">
+      <label for="o3">Locatie *</label><select id="o3" name="store_company_id" required="">
+        <option value="12">Boullart interieur</option><option value="52">Acme Woninginrichting</option></select>
+      <label><input type="checkbox" name="Hoe kunnen we je helpen? " value="Ik wil iets bestellen" required="1"> Ik wil iets bestellen</label>
+      <label><input type="checkbox" name="Hoe kunnen we je helpen? " value="Anders" required="1"> Anders</label>
+      <label for="o4">Opmerkingen</label><textarea id="o4" name="Overige opmerkingen"></textarea>
+      <label><input type="checkbox" name="Wanneer?" value="Ochtend" required="1"> Ochtend</label>
+      <label><input type="checkbox" name="Wanneer?" value="Op elk moment" required="1"> Op elk moment</label>
+      <a role="button" class="s_website_form_send">Verzenden</a>
+    </form>`),
+  "/cf7-mailfail": page(`
+    <form action="/cf7-mailfail#wpcf7-f43" method="post" class="wpcf7-form">
+      <input type="hidden" name="_wpcf7" value="43">
+      <label> Naam <input type="text" name="your-name"></label><label> E-mail <input type="email" name="your-email"></label>
+      <label> Bericht <textarea name="your-message"></textarea></label><input type="submit" value="Verzenden">
+    </form>`),
   "/antispam": page(`
     <form action="/generic-submit" method="post">
       <label for="n">Naam</label><input id="n" name="naam"><label for="e">E-mail</label><input id="e" type="email" name="email">
@@ -118,6 +139,31 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
     return response.end(JSON.stringify({ success: values.action === "elementor_pro_forms_send_form", data: { message: "Verzonden" } }));
   }
+  if (request.method === "POST" && url.pathname === "/website/form/") {
+    // Posting the bare form, without the page's script, is what Odoo answers with 400.
+    await readBody(request);
+    return response.writeHead(400, { "content-type": "text/html" }).end("<p>Bad Request</p>");
+  }
+  if (request.method === "POST" && url.pathname === "/website/form/crm.lead") {
+    const body = await readBody(request);
+    const data = await new Response(body, { headers: { "content-type": request.headers["content-type"] ?? "" } }).formData();
+    received.odoo = {
+      csrf: data.get("csrf_token"),
+      store: data.get("store_company_id"),
+      help: data.getAll("Hoe kunnen we je helpen? "),
+      when: data.getAll("Wanneer?"),
+      message: data.get("Overige opmerkingen"),
+    };
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.end(JSON.stringify({ id: 4711 }));
+  }
+  if (request.method === "POST" && url.pathname === "/wp-json/contact-form-7/v1/contact-forms/43/feedback") {
+    await readBody(request);
+    response.writeHead(200, { "content-type": "application/json" });
+    return response.end(
+      JSON.stringify({ status: "mail_failed", message: "There was an error trying to send your message. Please try again later." }),
+    );
+  }
   if (request.method === "POST" && url.pathname === "/reject-submit") {
     await readBody(request);
     response.writeHead(200, { "content-type": "text/html" });
@@ -149,6 +195,23 @@ async function check(name, fn) {
     console.log(`FAIL ${name}\n     ${error.message}`);
   }
 }
+
+await check("odoo form: posts to /website/form/<model> with the CSRF token, one answer per checkbox question", async () => {
+  const outcome = await sendContactMessage(`${base}/odoo`, sender, "Acme");
+  assert.equal(outcome.status, "sent", outcome.detail);
+  assert.equal(outcome.platform, "odoo");
+  assert.equal(received.odoo.csrf, "tok123abc456def789o1829049100");
+  assert.equal(received.odoo.store, "52", "the location named after the company is chosen");
+  assert.deepEqual(received.odoo.help, ["Anders"]);
+  assert.deepEqual(received.odoo.when, ["Op elk moment"]);
+  assert.match(received.odoo.message ?? "", /Wij willen graag kennismaken/);
+});
+
+await check("contact form 7 mail_failed: reported as the website's own email failure", async () => {
+  const outcome = await sendContactMessage(`${base}/cf7-mailfail`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /own email system failed/);
+});
 
 await check("generic form: fills every field, skips honeypot and newsletter, confirms", async () => {
   const outcome = await sendContactMessage(`${base}/generic`, sender, "Acme");

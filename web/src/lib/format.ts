@@ -119,6 +119,7 @@ export function parseCompanyQuery(
     category: readParam(input, "category").trim().slice(0, 80),
     sector: readParam(input, "sector").trim().slice(0, 60),
     unsent: readParam(input, "show") === "new",
+    canSend: readParam(input, "send") === "1",
     hasContact: readParam(input, "contact") === "1",
     forms: parseContactGroups(readParam(input, "forms")),
     hasCareers: readParam(input, "careers") === "1",
@@ -141,6 +142,7 @@ export function directoryHref(query: {
   city?: string;
   reach?: Reach;
   unsent?: boolean;
+  canSend?: boolean;
   hasContact?: boolean;
   forms?: ContactGroup[];
   hasCareers?: boolean;
@@ -158,6 +160,7 @@ export function directoryHref(query: {
   if (query.city) params.set("city", query.city);
   if (query.reach) params.set("reach", query.reach);
   if (query.unsent) params.set("show", "new");
+  if (query.canSend) params.set("send", "1");
   if (query.hasContact) params.set("contact", "1");
   if (query.forms?.length) params.set("forms", query.forms.join(","));
   if (query.hasCareers) params.set("careers", "1");

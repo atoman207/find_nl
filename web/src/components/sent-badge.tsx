@@ -14,6 +14,7 @@ export function SentBadge({ summary, companyId }: { summary: SendSummary | undef
         {" "}
         by <strong>{shown.userName}</strong> · {dateTimeFormat.format(new Date(shown.at))}
         {summary.delivered && summary.delivered.count > 1 ? ` · ${summary.delivered.count}×` : ""}
+        {summary.delivered?.via ? <span className="block text-xs">Same website as {summary.delivered.via}</span> : null}
       </span>
     </Link>
   );

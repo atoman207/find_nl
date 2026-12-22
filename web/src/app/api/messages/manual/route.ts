@@ -15,7 +15,7 @@ export async function POST(request: Request) {
   const batchId = /^[0-9a-f-]{36}$/i.test(body.batchId ?? "") ? body.batchId! : crypto.randomUUID();
   const company = body.companyId ? await getCompany(body.companyId) : null;
   if (!company) return NextResponse.json({ error: "Company not found." }, { status: 404 });
-  const delivery = await getDelivery(company.external_id);
+  const delivery = await getDelivery(company);
   if (delivery) return NextResponse.json(alreadySentError(delivery), { status: 409 });
 
   const sender = await getSenderProfile(user.id);

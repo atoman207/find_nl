@@ -5,7 +5,7 @@ import type { Company, CompanyQuery, Industry, Reach, Region } from "@/lib/types
 
 const COMPANY_COLUMNS = `id, external_id, name, logo_url, website_url, email, phone, street_address, postcode, city,
   region_key, region_name, region_inferred, industry_key, industry_title, industry_label, industry_inferred, category, sector,
-  hero_image_url, social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source,
+  hero_image_url, site_key, social_linkedin, social_youtube, contact_url, recruitment_url, contact_form, site_description, source,
   source_url`;
 
 // The directory listing reads only what a card, a row and the detail window show. The database is a long round
@@ -13,7 +13,7 @@ const COMPANY_COLUMNS = `id, external_id, name, logo_url, website_url, email, ph
 // went just over that and took two round trips. The source link is rebuilt from external_id instead of being read.
 const LIST_FIELDS = [
   "id", "external_id", "name", "logo_url", "website_url", "email", "phone", "street_address", "postcode", "city",
-  "region_key", "region_name", "industry_key", "industry_title", "category", "sector", "hero_image_url",
+  "region_key", "region_name", "industry_key", "industry_title", "category", "sector", "hero_image_url", "site_key",
   "social_linkedin", "social_youtube", "contact_url", "recruitment_url", "contact_form", "site_description",
 ];
 
@@ -46,9 +46,15 @@ const LANDSDEEL_PROVINCES: Record<string, string[]> = {
   LD04: ["PV30", "PV31"],
 };
 
-const DELIVERED_SQL = `exists (
-  select 1 from message_sends m
-  where m.company_external_id = companies.external_id and m.status in ${DELIVERED_STATUSES}
+/**
+ * The company, or another company on the same website, has received a message. Companies that share a site (chain
+ * stores, franchises) share its contact form, so a site is messaged once.
+ */
+const DELIVERED_SQL = `(
+  companies.external_id in (select company_external_id from message_sends where status in ${DELIVERED_STATUSES})
+  or coalesce(companies.site_key in (
+    select site_key from message_sends where status in ${DELIVERED_STATUSES} and site_key is not null
+  ), false)
 )`;
 
 /** SQL for each reach filter. Fixed strings only: the value is matched against this list, never interpolated. */
@@ -151,7 +157,7 @@ function regionKeys(region: string) {
 
 type FilterInput = Pick<
   CompanyQuery,
-  "q" | "region" | "industry" | "category" | "sector" | "city" | "reach" | "unsent" | "hasContact" | "hasCareers" | "forms"
+  "q" | "region" | "industry" | "category" | "sector" | "city" | "reach" | "unsent" | "canSend" | "hasContact" | "hasCareers" | "forms"
 >;
 type Facet = "region" | "industry" | "sector" | "category" | "city" | "form";
 
@@ -187,6 +193,7 @@ function filterParts(query: FilterInput) {
   if (query.reach) common.push(REACH_SQL[query.reach]);
   // Checkbox filters can combine with each other and with the reach dropdown.
   if (query.hasContact && query.reach !== "contact" && query.reach !== "new") common.push("contact_url is not null");
+  if (query.canSend && query.reach !== "form") common.push("contact_form = 'form'");
   if (query.hasCareers && query.reach !== "careers") common.push("recruitment_url is not null");
 
   const keys = query.region === UNMATCHED ? null : regionKeys(query.region);
@@ -263,13 +270,17 @@ async function loadFacetCounts(query: FilterInput, limits: { categories: number;
     `with delivered_ids as (
        select distinct company_external_id from message_sends where status in ${DELIVERED_STATUSES}
      ),
+     delivered_sites as (
+       select distinct site_key from message_sends where status in ${DELIVERED_STATUSES} and site_key is not null
+     ),
      -- With only facet filters, each count below reads the compact covering index directly, faster than a temp copy.
      -- A keyword, reach or contact/careers filter needs the table itself: find those companies once and count from that copy.
      base as ${common !== "true" ? "materialized" : "not materialized"} (
        select region_key, industry_key, sector, category, city,
               (${parts.region}) as m_region, (${parts.industry}) as m_industry, (${parts.sector}) as m_sector,
               (${parts.category}) as m_category, (${parts.city}) as m_city, (${parts.form}) as m_form, contact_form,
-              external_id in (select company_external_id from delivered_ids) as delivered
+              (external_id in (select company_external_id from delivered_ids)
+                or coalesce(site_key in (select site_key from delivered_sites), false)) as delivered
        from companies
        where ${common}
      )
@@ -347,7 +358,9 @@ const SORT_SQL: Record<CompanyQuery["sort"], string> = {
 
 /** Latest attempt and latest delivery of a listed company, packed in one value (null when never contacted). */
 type SendRow = {
-  sends: [string, string, SendRecordStatus, string | null, string | null, SendRecordStatus | null, number | null] | null;
+  sends:
+    | [string, string, SendRecordStatus, string | null, string | null, SendRecordStatus | null, number | null, string | null]
+    | null;
 };
 
 /**
@@ -368,13 +381,16 @@ export async function listCompanies(query: CompanyQuery, options: { withTotal?: 
        offset $${n + 1} limit $${n + 2}
      )
      select ${LIST_FIELDS.map((field) => `page.${field}`).join(", ")},
-            case when l.created_at is null then null
-                 else json_build_array(l.user_name, l.created_at, l.status, d.user_name, d.created_at, d.status, d.total) end as sends
+            case when l.created_at is null and d.created_at is null then null
+                 else json_build_array(coalesce(l.user_name, d.user_name), coalesce(l.created_at, d.created_at),
+                   coalesce(l.status, d.status), d.user_name, d.created_at, d.status, d.total,
+                   case when d.company_external_id <> page.external_id then d.company_name end) end as sends
      from page
+     -- The latest message to this company or to another company on the same website.
      left join lateral (
-       select x.user_name, x.created_at, x.status, count(*) over () as total
+       select x.user_name, x.created_at, x.status, x.company_external_id, x.company_name, count(*) over () as total
        from message_sends x
-       where x.company_external_id = page.external_id and x.status in ${DELIVERED_STATUSES}
+       where (x.company_external_id = page.external_id or x.site_key = page.site_key) and x.status in ${DELIVERED_STATUSES}
        order by x.created_at desc
        limit 1
      ) d on true
@@ -396,10 +412,12 @@ export async function listCompanies(query: CompanyQuery, options: { withTotal?: 
   const summaries = new Map<string, SendSummary>();
   const companies: Company[] = rows.map(({ sends, ...row }) => {
     if (sends) {
-      const [lastBy, lastAt, lastStatus, sentBy, sentAt, sentStatus, sentCount] = sends;
+      const [lastBy, lastAt, lastStatus, sentBy, sentAt, sentStatus, sentCount, via] = sends;
       summaries.set(row.external_id, {
         delivered:
-          sentAt && sentStatus ? { userName: sentBy ?? "", at: new Date(sentAt), status: sentStatus, count: Number(sentCount ?? 1) } : null,
+          sentAt && sentStatus
+            ? { userName: sentBy ?? "", at: new Date(sentAt), status: sentStatus, count: Number(sentCount ?? 1), via: via ?? null }
+            : null,
         last: { userName: lastBy ?? "", at: new Date(lastAt), status: lastStatus },
       });
     }

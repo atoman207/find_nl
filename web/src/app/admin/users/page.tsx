@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CreateUserForm, UserActions } from "@/app/admin/users/admin-forms";
+import { AdminSendCharts } from "@/components/admin-send-charts";
 import { Avatar } from "@/components/avatar";
-import { MessagesByUserChart } from "@/components/messages-by-user-chart";
 import { formatCount } from "@/lib/format";
+import { listSendDays } from "@/lib/messages";
 import { dateTimeFormat } from "@/lib/send-status";
 import { listUsers, requireAdmin } from "@/lib/users";
 
@@ -12,7 +13,7 @@ export const metadata: Metadata = { title: "Manage users · Netherlands companie
 const dateFormat = dateTimeFormat;
 
 export default async function AdminUsersPage() {
-  const [admin, users] = await Promise.all([requireAdmin(), listUsers()]);
+  const [admin, users, sendDays] = await Promise.all([requireAdmin(), listUsers(), listSendDays()]);
 
   return (
     <main className="page-shell">
@@ -21,7 +22,7 @@ export default async function AdminUsersPage() {
         <p className="text-sm text-muted">{formatCount(users.length)} accounts. Only administrators can see this page.</p>
       </div>
 
-      <MessagesByUserChart users={users} currentUserId={admin.id} />
+      <AdminSendCharts users={users} rows={sendDays} currentUserId={admin.id} />
 
       <CreateUserForm />
 

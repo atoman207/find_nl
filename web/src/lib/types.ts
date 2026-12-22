@@ -59,6 +59,8 @@ export type Company = {
   sector: string | null;
   /** Main image of the company website, once it has been looked up. */
   hero_image_url: string | null;
+  /** The website the company is reached through (scripts/add-site-key.sql). One message per site. */
+  site_key: string | null;
   site_description: string | null;
   region_inferred: boolean;
   industry_inferred: boolean;
@@ -85,6 +87,8 @@ export type CompanyQuery = {
   reach: Reach;
   /** Only companies that have not received a message yet. */
   unsent: boolean;
+  /** Only companies whose contact form can be sent automatically. */
+  canSend: boolean;
   /** Only companies with a known contact page. */
   hasContact: boolean;
   /** With a contact page shown: only these contact form groups. Empty for every group. */

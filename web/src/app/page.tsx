@@ -83,6 +83,7 @@ export default async function Home({
   const inIndustry = (industry: string) => facets.count(query.region, industry);
   const contactOn = query.hasContact || query.reach === "contact" || query.reach === "new";
   const careersOn = query.hasCareers || query.reach === "careers";
+  const sendOn = query.canSend || query.reach === "form";
   const filterSummary = [
     selectedRegion?.name,
     query.sector || null,
@@ -90,7 +91,8 @@ export default async function Home({
     selectedIndustry?.title,
     query.city || null,
     selectedReach?.label,
-    query.unsent ? "Excluding contacted" : null,
+    query.unsent ? "Not sent to yet" : null,
+    sendOn && query.reach !== "form" ? "Can be sent to" : null,
     contactOn && query.reach !== "contact" && query.reach !== "new" ? "Has a contact page" : null,
     contactOn && query.forms.length ? query.forms.map((group) => CONTACT_GROUP_LABEL[group]).join(" or ") : null,
     careersOn && query.reach !== "careers" ? "Has job postings" : null,
@@ -110,6 +112,7 @@ export default async function Home({
     city: query.city,
     reach: query.reach,
     unsent: query.unsent,
+    canSend: query.canSend,
     hasContact: query.hasContact,
     forms: query.forms,
     hasCareers: query.hasCareers,
@@ -122,6 +125,7 @@ export default async function Home({
     if (query[key]) allParams.set(key, query[key]);
   }
   if (query.unsent) allParams.set("show", "new");
+  if (query.canSend) allParams.set("send", "1");
   if (query.hasContact) allParams.set("contact", "1");
   if (contactOn && query.forms.length) allParams.set("forms", query.forms.join(","));
   if (query.hasCareers) allParams.set("careers", "1");
@@ -142,10 +146,10 @@ export default async function Home({
           <h1 className="hero-title">{formatCount(coverage.total)} companies, by region and sector</h1>
           <div className="coverage-tabs" role="tablist" aria-label="Directory coverage">
             <Link scroll={false}
-              href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: false, unsent: false, page: undefined })}
+              href={directoryHref({ ...kept, reach: "", hasContact: false, hasCareers: false, unsent: false, canSend: false, page: undefined })}
               className="coverage-tab"
               role="tab"
-              aria-current={!query.reach && !query.hasContact && !query.hasCareers && !query.unsent ? "true" : undefined}
+              aria-current={!query.reach && !query.hasContact && !query.hasCareers && !query.unsent && !query.canSend ? "true" : undefined}
             >
               <span className="coverage-tab-label">Companies</span>
               <span className="coverage-tab-value">{formatCount(coverage.total)}</span>
@@ -365,8 +369,9 @@ export default async function Home({
           </div>
           {facets.contacted > 0 && !query.unsent ? (
             <p className="text-sm text-muted">
-              {formatCount(facets.contacted)} of these companies {facets.contacted === 1 ? "has" : "have"} already received a message;
-              the sender is shown on each. They are never messaged twice.
+              {formatCount(facets.contacted)} of these companies {facets.contacted === 1 ? "has" : "have"} already been messaged,
+              directly or through a website they share with another company; the sender is shown on each. A website is never
+              messaged twice.
             </p>
           ) : null}
 
@@ -440,6 +445,7 @@ type KeptKey =
   | "view"
   | "pageSize"
   | "show"
+  | "send"
   | "contact"
   | "forms"
   | "careers";
@@ -458,6 +464,7 @@ function KeptFields({ query, omit }: { query: CompanyQuery; omit: KeptKey[] }) {
     ["view", query.view === "list" ? "list" : ""],
     ["pageSize", query.pageSize === DEFAULT_PAGE_SIZE ? "" : String(query.pageSize)],
     ["show", query.unsent ? "new" : ""],
+    ["send", query.canSend ? "1" : ""],
     ["contact", query.hasContact ? "1" : ""],
     ["forms", query.forms.join(",")],
     ["careers", query.hasCareers ? "1" : ""],

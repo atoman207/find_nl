@@ -1746,6 +1746,185 @@ body.modal-open {
   }
 }
 
+/* Admin send charts: line, bar and pie, per user. */
+.send-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.25rem;
+}
+
+.send-charts h2 {
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+
+.send-chart-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+  font-size: 0.9rem;
+}
+
+.send-chart-summary .tone-ok,
+.send-chart-summary .tone-ok strong {
+  color: #15803d;
+}
+
+.send-chart-summary .tone-bad,
+.send-chart-summary .tone-bad strong {
+  color: #dc2626;
+}
+
+.send-chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.send-chart-toolbar .view-toggle button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0.4rem 0.75rem;
+}
+
+.send-chart-toolbar .view-toggle button[aria-current="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.send-chart-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.15rem;
+}
+
+.send-chart-grid {
+  display: grid;
+  gap: 1.1rem;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+}
+
+.send-chart-card {
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  padding: 0.9rem 1rem 1rem;
+  background: #fff;
+}
+
+.send-chart-card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.send-chart-summary-card {
+  width: 100%;
+}
+
+.send-chart-summary-card h3 {
+  margin-bottom: 0.25rem;
+}
+
+.send-chart-summary-card .text-sm {
+  margin: 0 0 0.65rem;
+}
+
+.send-summary-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1rem;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.send-summary-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.send-summary-stroke {
+  width: 1.15rem;
+  border-top-width: 2px;
+}
+
+.send-summary-pie {
+  width: min(16rem, 100%);
+}
+
+.send-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.send-chart-axis {
+  stroke: #d5dbe1;
+  stroke-width: 1;
+}
+
+.send-chart-grid {
+  stroke: #eef2f5;
+  stroke-width: 1;
+}
+
+.send-chart-tick {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.send-chart-y-tick {
+  font-variant-numeric: tabular-nums;
+}
+
+.send-pie {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.send-pie-svg {
+  width: min(13rem, 100%);
+}
+
+.send-pie-total {
+  fill: var(--foreground);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.send-pie-caption {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.send-pie-legend {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.send-pie-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.2rem 0;
+}
+
+.send-pie-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 999px;
+}
+
 /* Messages-per-user bar chart on the admin page. */
 .user-chart {
   display: flex;

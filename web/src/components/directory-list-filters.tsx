@@ -14,6 +14,7 @@ type DirectoryBase = {
   city?: string;
   reach?: Reach;
   unsent?: boolean;
+  canSend?: boolean;
   hasContact?: boolean;
   forms?: ContactGroup[];
   hasCareers?: boolean;
@@ -22,12 +23,13 @@ type DirectoryBase = {
   pageSize?: number;
 };
 
-type Filters = Pick<DirectoryBase, "reach" | "unsent" | "hasContact" | "hasCareers" | "forms">;
-type Box = "unsent" | "hasContact" | "hasCareers";
+type Filters = Pick<DirectoryBase, "reach" | "unsent" | "canSend" | "hasContact" | "hasCareers" | "forms">;
+type Box = "canSend" | "unsent" | "hasContact" | "hasCareers";
 
 /** Which boxes are ticked. Some "Reach" dropdown values imply a box: "new" is a contact page and not contacted yet. */
 function ticked(filters: Filters): Record<Box, boolean> {
   return {
+    canSend: Boolean(filters.canSend) || filters.reach === "form",
     unsent: Boolean(filters.unsent) || filters.reach === "new",
     hasContact: Boolean(filters.hasContact) || filters.reach === "contact" || filters.reach === "new",
     hasCareers: Boolean(filters.hasCareers) || filters.reach === "careers",
@@ -39,7 +41,7 @@ function ticked(filters: Filters): Record<Box, boolean> {
  * boxes themselves, so changing one box never drops another filter.
  */
 function toggle(filters: Filters, box: Box, on: boolean): Filters {
-  const implied = filters.reach === "new" || filters.reach === "contact" || filters.reach === "careers";
+  const implied = filters.reach === "new" || filters.reach === "contact" || filters.reach === "careers" || filters.reach === "form";
   const next: Filters = implied ? { ...filters, ...ticked(filters), reach: "" } : { ...filters };
   next[box] = on;
   // The contact form groups belong to the contact page filter and go with it.
@@ -48,7 +50,8 @@ function toggle(filters: Filters, box: Box, on: boolean): Filters {
 }
 
 const BOXES: { box: Box; label: string }[] = [
-  { box: "unsent", label: "Show companies excluding those you have sent" },
+  { box: "canSend", label: "Show only sites that can be sent to" },
+  { box: "unsent", label: "Show only companies that haven’t been sent to" },
   { box: "hasContact", label: "Show only companies with a contact page" },
   { box: "hasCareers", label: "Show only companies with job postings" },
 ];
@@ -87,6 +90,7 @@ export function DirectoryListFilters({
   const current: Filters = {
     reach: base.reach,
     unsent: base.unsent,
+    canSend: base.canSend,
     hasContact: base.hasContact,
     hasCareers: base.hasCareers,
     forms: base.forms ?? [],
