@@ -622,7 +622,7 @@ function SendDialog({
           <ol className="result-list">
             {ordered.map((company) => {
               const result = results[company.id];
-              const failed = result.status === "failed" || result.status === "unconfirmed" || Boolean(result.setAside && !result.status);
+              const failed = result.status === "failed" || Boolean(result.setAside && !result.status);
               const expanded = openRow === company.id;
               const target = result.formUrl ?? company.contactUrl ?? company.websiteUrl;
               const subject = personalise(template.subject, company.name);

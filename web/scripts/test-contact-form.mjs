@@ -91,6 +91,28 @@ const PAGES = {
       <label for="n">Naam</label><input id="n" name="naam" required><label for="e">E-mail</label><input id="e" type="email" name="email" required>
       <label for="t">Telefoon</label><input id="t" type="tel" name="telefoon"><button>Bel mij terug</button>
     </form>`),
+  "/labels": page(`
+    <p>Vul het formulier in. E-mail is verplicht.</p>
+    <form action="/label-submit">
+      <input class="hp" name="website_trap" value="">
+      <label for="n">Naam</label><input id="n" name="naam" required>
+      <label for="e">E-mail</label><input id="e" type="email" name="email" required>
+      <label for="m">Bericht</label><textarea id="m" name="bericht" required></textarea>
+      <button>Verstuur</button>
+    </form>`),
+  "/turnstile": page(`
+    <form action="/generic-submit" method="post" data-turnstile-sitekey="0x4AAAAAAA">
+      <input name="naam"><input type="email" name="email"><textarea name="bericht"></textarea><button>Send</button>
+    </form>`),
+  "/json": page(`
+    <script src="/contact.js"></script>
+    <form id="contactformulier" method="post" action="/v1/contact">
+      <input name="naam" required><input type="email" name="email" required>
+      <textarea name="bericht" required></textarea>
+      <div class="hp" aria-hidden="true"><input name="website" tabindex="-1"></div>
+      <label><input type="checkbox" name="akkoord" value="1" required> Ik ga akkoord met de privacyverklaring</label>
+      <button>Verstuur</button>
+    </form>`),
 };
 
 // A second site whose contact page has no form but whose home page has one (one-page sites).
@@ -116,9 +138,27 @@ async function formValues(request) {
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
+  if (request.method === "GET" && url.pathname === "/contact.js") {
+    response.writeHead(200, { "content-type": "text/javascript" });
+    return response.end(`fetch('/v1/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); var invultijd = true;`);
+  }
   if (request.method === "GET" && PAGES[url.pathname]) {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "set-cookie": "sess=1; Path=/" });
     return response.end(PAGES[url.pathname]);
+  }
+  if (request.method === "POST" && url.pathname === "/label-submit") {
+    const values = await formValues(request);
+    received.labels = values;
+    response.writeHead(200, { "content-type": "text/html" });
+    return response.end(PAGES["/labels"]);
+  }
+  if (request.method === "POST" && url.pathname === "/v1/contact") {
+    const body = await readBody(request);
+    received.json = { type: request.headers["content-type"], body: JSON.parse(body.toString()) };
+    const data = received.json.body;
+    const ok = data.akkoord === true && data.website === "" && data.email && data.bericht && data.invultijd >= 3000;
+    response.writeHead(ok ? 200 : 400, { "content-type": "application/json" });
+    return response.end(JSON.stringify(ok ? { ok: true, nummer: "A1" } : { ok: false, fout: "Ga akkoord met de privacyverklaring." }));
   }
   if (request.method === "POST" && url.pathname === "/generic-submit") {
     const values = await formValues(request);
@@ -443,6 +483,210 @@ await check("asks for HTML like a browser (sites that serve a form-less page to 
     return html(response, /json/.test(request.headers.accept ?? "") ? page(`<p>Contact</p>`) : CONTACT_FORM);
   }, async (site) => {
     const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+  });
+});
+
+await check("contact-page labels are not treated as a rejected form", async () => {
+  const outcome = await sendContactMessage(`${base}/labels`, sender, "Acme");
+  assert.equal(outcome.status, "unconfirmed", outcome.detail);
+  assert.equal(received.labels.website_trap, "");
+  assert.equal(received.labels.naam, "Anna de Vries");
+});
+
+await check("Turnstile on the form is reported and nothing is posted", async () => {
+  const before = received.generic;
+  const outcome = await sendContactMessage(`${base}/turnstile`, sender, "Acme");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail, /CAPTCHA/);
+  assert.equal(received.generic, before, "nothing may be posted");
+});
+
+await check("JSON contact API: posts JSON, leaves the honeypot empty and accepts the privacy box", async () => {
+  const outcome = await sendContactMessage(`${base}/json`, sender, "Acme");
+  assert.equal(outcome.status, "sent", outcome.detail);
+  assert.match(received.json.type ?? "", /application\/json/);
+  assert.equal(received.json.body.akkoord, true);
+  assert.equal(received.json.body.website, "");
+  assert.ok(received.json.body.invultijd >= 3000);
+});
+
+await check("script-only form posts JSON to the contact API named in the page script", async () => {
+  let body = null;
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/contact.js") {
+      response.writeHead(200, { "content-type": "text/javascript" });
+      return response.end(`fetch("/api/contact",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({naam:x,email:y,bericht:z})})`);
+    }
+    if (request.method === "GET") {
+      return html(
+        response,
+        page(`<script src="/contact.js"></script>
+          <form class="flex"><label>Naam</label><input name="naam"><label>E-mail</label><input type="email" name="email">
+          <label>Bericht</label><textarea name="bericht" maxlength="40"></textarea><button>Verstuur</button></form>`),
+      );
+    }
+    if (request.method === "POST" && url.pathname === "/api/contact") {
+      body = JSON.parse((await readBody(request)).toString());
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ ok: true }));
+    }
+    if (request.method === "POST") {
+      await readBody(request);
+      response.writeHead(502).end("native post refused");
+      return;
+    }
+    response.writeHead(404).end("not found");
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, { ...sender, message: "x".repeat(80) }, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(body.naam, "Anna de Vries");
+    assert.equal(body.bericht.length, 40);
+  });
+});
+
+await check("a honeypot hidden only by a stylesheet class is left empty", async () => {
+  let posted = null;
+  await withSite(async (request, response) => {
+    if (request.method === "POST") {
+      posted = await formValues(request);
+      return html(response, THANKS);
+    }
+    return html(
+      response,
+      page(`<style>.form_field_class{visibility:hidden;display:none}</style>
+        <form action="/ok" method="post">
+          <input name="name" required><input type="email" name="email" required>
+          <textarea name="message" required></textarea>
+          <input type="text" name="website" class="form_field_class" autocomplete="off">
+          <button>Send</button></form>`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(posted.website, "");
+  });
+});
+
+await check("hidden URL honeypot is left empty", async () => {
+  let posted = null;
+  await withSite(async (request, response) => {
+    if (request.method === "POST") {
+      posted = await formValues(request);
+      return html(response, THANKS);
+    }
+    return html(
+      response,
+      page(`<form action="/ok" method="post">
+        <input type="text" name="url" class="gui-hide" value="">
+        <input name="name" required><input type="email" name="email" required>
+        <textarea name="message" required></textarea><button>Send</button></form>`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(posted.url, "");
+  });
+});
+
+await check("The7 contact form posts to the theme REST endpoint", async () => {
+  let posted = null;
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "POST" && url.pathname === "/wp-json/the7/v1/send-mail") {
+      posted = Object.fromEntries(new URLSearchParams((await readBody(request)).toString()));
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ success: true }));
+    }
+    if (request.method === "POST") {
+      await readBody(request);
+      response.writeHead(404).end("no native post");
+      return;
+    }
+    return html(
+      response,
+      page(`<script>var dtLocal={"REST":{"baseUrl":"${"BASE"}/wp-json/the7/v1","endpoints":{"sendMail":"/send-mail"}},"captchaSiteKey":""};</script>
+        <form class="dt-contact-form dt-form" method="post">
+          <input type="hidden" name="widget_id" value="w1"><input type="hidden" name="security_token" value="tok">
+          <input type="text" name="name"><input type="text" name="email"><textarea name="message"></textarea>
+        </form>`).replaceAll("BASE", `http://${request.headers.host}`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact-ons/`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(posted.security_token, "tok");
+    assert.equal(posted["fields[name]"], "Anna de Vries");
+    assert.equal(posted["fields[email]"], "anna@example.nl");
+  });
+});
+
+await check("clubsite form fetches the JavaScript token before submit", async () => {
+  let tokenCalls = 0;
+  let posted = null;
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "POST" && url.pathname.endsWith("ajax.formulier_callback.php")) {
+      tokenCalls += 1;
+      response.writeHead(200, { "content-type": "text/plain" });
+      return response.end("tok-123");
+    }
+    if (request.method === "POST" && url.pathname.endsWith("handleactions.php")) {
+      posted = await formValues(request);
+      return html(response, posted.ts === "tok-123" ? THANKS : page(`<p>javascript ingeschakeld</p>`));
+    }
+    return html(
+      response,
+      page(`<script>$.post('ajax.formulier_callback.php', { callback: 'token', form: '1' }, function(data) {});</script>
+        <form method="post" action="handleactions.php">
+          <input type="hidden" name="action" value="email">
+          <input name="naam"><input type="email" name="email"><textarea name="vragen"></textarea>
+          <input type="text" name="website" style="display:none">
+        </form>`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "sent", outcome.detail);
+    assert.equal(tokenCalls, 1);
+    assert.equal(posted.ts, "tok-123");
+    assert.equal(posted.website, "");
+  });
+});
+
+await check("reCAPTCHA Enterprise is reported and nothing is posted", async () => {
+  let posted = false;
+  await withSite(async (request, response) => {
+    if (request.method === "POST") {
+      posted = true;
+      await readBody(request);
+      response.writeHead(400).end("missing token");
+      return;
+    }
+    return html(
+      response,
+      page(`<script src="https://www.google.com/recaptcha/enterprise.js?render=x"></script>
+        <form action="/mailer.php" method="post"><input name="naam"><input type="email" name="email"><textarea name="bericht"></textarea></form>`),
+    );
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/contact`, sender, "Acme");
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.detail, /CAPTCHA/);
+    assert.equal(posted, false);
+  });
+});
+
+await check("a missing contact URL falls back to another contact path", async () => {
+  await withSite(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "POST") {
+      await readBody(request);
+      return html(response, THANKS);
+    }
+    if (url.pathname === "/contact-ons" || url.pathname === "/contact-ons/") return html(response, CONTACT_FORM);
+    response.writeHead(404, { "content-type": "text/html" });
+    return response.end(page(`<p>Page not found</p><a href="/contact-ons/">Contact</a>`));
+  }, async (site) => {
+    const outcome = await sendContactMessage(`${site}/missing-contact`, sender, "Acme");
     assert.equal(outcome.status, "sent", outcome.detail);
   });
 });

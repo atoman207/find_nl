@@ -6,7 +6,7 @@ import { alreadySentError, claimSend, getDelivery, getSenderProfile, recordSend 
 import { getCurrentUser } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 /** Sends the signed-in user's saved message to one company's contact form. */
 export async function POST(request: Request) {

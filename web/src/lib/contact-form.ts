@@ -4,6 +4,7 @@
  * Self-contained (no "@/" imports) so that Node scripts can import it directly as TypeScript.
  * Forms protected by a CAPTCHA are never bypassed: they are reported so the message can be sent by hand.
  */
+import { resolveCname } from "node:dns/promises";
 import { parse, type HTMLElement } from "node-html-parser";
 
 export type SenderDetails = {
@@ -73,6 +74,8 @@ export type FormField = {
   required: boolean;
   value: string;
   options: { value: string; label: string }[];
+  maxLength: number | null;
+  pattern: string | null;
 };
 
 export type FoundForm = {
@@ -102,15 +105,31 @@ export type SendOutcome = {
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const TIMEOUT_MS = 12_000;
+const TIMEOUT_MS = 20_000;
 const CONTACT_HINT = /(contact|kontakt|contacteer|contactformulier)/i;
 const SKIP_EXT = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|pdf|zip|woff2?|ico|mp4|xml)(\?|$)/i;
-const CONTACT_PATHS = ["/contact", "/nl/contact", "/contactformulier", "/over-ons/contact", "/en/contact", "/contact-us"];
+const CONTACT_PATHS = [
+  "/contact",
+  "/contact/",
+  "/nl/contact",
+  "/contactformulier",
+  "/contact-ons",
+  "/contact-ons/",
+  "/over-ons/contact",
+  "/en/contact",
+  "/contact-us",
+  "/neem-contact-op",
+  "/contact.html",
+];
 
 const SUCCESS_RE =
-  /(bedankt|dank je|dank u|dankjewel|dankuwel|thank you|thanks for|thank-you|bedankt-voor|verzonden|is verstuurd|succesvol|successfully|has been sent|been received|in goede orde ontvangen|we nemen (zo )?(spoedig|snel|binnenkort)?\s*contact|wpcf7-mail-sent-ok|gform_confirmation_message|wpforms-confirmation|elementor-message-success|form-success|success-message)/i;
+  /(bedankt|dank je|dank u|dankjewel|dankuwel|thank you|thanks for|thank-you|bedankt-voor|verzonden|is verstuurd|succesvol|successfully|has been sent|been received|bericht is ontvangen|in goede orde ontvangen|we nemen (zo )?(spoedig|snel|binnenkort)?\s*contact|wpcf7-mail-sent-ok|gform_confirmation_message|wpforms-confirmation|elementor-message-success|form-success|success-message)/i;
+/** Real rejection wording. Ordinary contact-page labels such as “Vul het formulier in” or “E-mail is verplicht” are not failures. */
 const ERROR_RE =
-  /(wpcf7-not-valid|wpcf7-validation-errors|gfield_error|validation_error|wpforms-error|has-error|field-error|is verplicht|verplicht veld|is required|required field|ongeldig|invalid e-?mail|niet correct ingevuld|please fill|vul .{0,30} in|er is een fout|something went wrong|an error occurred)/i;
+  /(dit veld is verplicht|dit veld is vereist|veld is verplicht|is een verplicht veld|een of meer velden|please fill (out|in) this field|niet correct ingevuld|ongeldig e-?mailadres|invalid e-?mail|er is een fout opgetreden|something went wrong while submitting|problem with your submission|ga akkoord met de privacy|kon .{0,40}niet .{0,30}(verzonden|verstuurd)|bericht (is )?niet verzonden|formulier is niet verzonden)/i;
+/** Markup that form plugins add only after a rejected submit. */
+const ERROR_MARKUP_RE =
+  /(wpcf7-not-valid|wpcf7-validation-errors|gform_validation_errors|wpforms-error-container|elementor-message-danger)/i;
 /** Questions that a person must answer to prove they are human ("Wat is 1 + 1?"). Treated like a CAPTCHA. */
 const ANTI_SPAM_RE =
   /(anti-?spam|spamvraag|spam vraag|controlevraag|beveiligingsvraag|security question|bewijs .{0,30}mens|prove .{0,30}human|are you human|ben je een mens|vergelijking|som\b|rekensom|\bwat is \d+\s*[+x*-]\s*\d+|\bwhat is \d+\s*[+x*-]\s*\d+|\bhoeveel is\b|\d+\s*[+]\s*\d+\s*=)/i;
@@ -118,7 +137,10 @@ const ANTI_SPAM_RE =
 const BOOKING_RE =
   /(aantal personen|aantal gasten|number of (guests|people|persons)|\bpersonen\b|\bgasten\b|reserv|aankomst|vertrek|check-?in|check-?out|arrival|departure|huisdieren|tijdstip|\bdatum\b|\bdate\b|\btijd\b|\btime\b)/i;
 const CAPTCHA_RE =
-  /(g-recaptcha|grecaptcha|recaptcha\/api|h-captcha|hcaptcha\.com|cf-turnstile|challenges\.cloudflare\.com\/turnstile|friendly-challenge|frc-captcha|data-sitekey|really-simple-captcha|wpcf7-captchar|name=["'][^"']*captcha)/i;
+  /(g-recaptcha|grecaptcha|recaptcha\/api|recaptcha\/enterprise|h-captcha|hcaptcha\.com|cf-turnstile|challenges\.cloudflare\.com\/turnstile|friendly-challenge|frc-captcha|data-sitekey|data-turnstile-sitekey|turnstile-sitekey|turnstileToken|really-simple-captcha|wpcf7-captchar|name=["'][^"']*captcha|captcha_provider["']?\s*:\s*["']recaptcha|recaptcha_type["']?\s*:\s*["']v[23]|captchaSiteKey["']?\s*:\s*["'][^"']+)/i;
+/** Script files often mention a CAPTCHA library. Only a live challenge on submit should block sending. */
+const SCRIPT_CAPTCHA_RE =
+  /(turnstileToken|grecaptcha\.enterprise|grecaptcha\.execute|hcaptcha\.execute|cf-turnstile|challenges\.cloudflare\.com\/turnstile|recaptcha\/enterprise|recaptcha\/api)/i;
 
 /* ------------------------------------------------------------------ fetching */
 
@@ -351,12 +373,25 @@ function labelsById(root: HTMLElement) {
     const target = label.getAttribute("for");
     if (target && !labels.has(target)) labels.set(target, clean(label.textContent));
   }
+  for (const node of root.querySelectorAll("[id]")) {
+    const id = node.getAttribute("id");
+    if (id && !labels.has(id)) labels.set(id, clean(node.textContent));
+  }
   return labels;
 }
 
 function labelFor(control: HTMLElement, labels: Map<string, string>) {
+  const labelledBy = control.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => labels.get(id) ?? "")
+      .filter(Boolean)
+      .join(" ");
+    if (text) return text;
+  }
   const id = control.getAttribute("id");
-  if (id && labels.has(id)) return labels.get(id)!;
+  if (id && labels.get(id)) return labels.get(id)!;
   let node: HTMLElement | null = control.parentNode as HTMLElement | null;
   for (let depth = 0; node && depth < 4; depth += 1) {
     if (node.tagName === "LABEL") return clean(node.textContent);
@@ -369,26 +404,61 @@ function labelFor(control: HTMLElement, labels: Map<string, string>) {
   return "";
 }
 
-function isHiddenByStyle(control: HTMLElement) {
+/** Class names that a <style> block on the page hides, such as a honeypot named only in CSS. */
+function hiddenClassNames(html: string) {
+  const names = new Set<string>();
+  for (const block of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    for (const rule of block[1].matchAll(/([^{}]+)\{([^}]+)\}/g)) {
+      const body = rule[2].replace(/\s/g, "").toLowerCase();
+      if (!body.includes("display:none") && !body.includes("visibility:hidden") && !/left:-\d{3,}/.test(body)) continue;
+      for (const selector of rule[1].split(",")) {
+        const cls = selector.trim().match(/\.([A-Za-z0-9_-]+)/);
+        if (cls) names.add(cls[1].toLowerCase());
+      }
+    }
+  }
+  return names;
+}
+
+function isHiddenByStyle(control: HTMLElement, hiddenClasses = new Set<string>()) {
+  if (control.getAttribute("tabindex") === "-1") return true;
   let node: HTMLElement | null = control;
   for (let depth = 0; node && depth < 4; depth += 1) {
     const style = (node.getAttribute?.("style") ?? "").replace(/\s/g, "").toLowerCase();
     const cls = (node.getAttribute?.("class") ?? "").toLowerCase();
-    if (style.includes("display:none") || style.includes("visibility:hidden") || /left:-\d{3,}/.test(style)) return true;
-    if (/(^|\s)(hidden|d-none|sr-only|screen-reader-text|hp-field|honeypot|ohnohoney)(\s|$)/.test(cls) && depth > 0) return true;
+    if ([...hiddenClasses].some((name) => cls.split(/\s+/).includes(name))) return true;
+    if (
+      style.includes("display:none") ||
+      style.includes("visibility:hidden") ||
+      style.includes("opacity:0") ||
+      style.includes("pointer-events:none") ||
+      /left:-\d{3,}/.test(style)
+    ) {
+      return true;
+    }
+    // The control itself may carry the hiding class (03 Webdesign uses class "hp").
+    if (/(^|\s)(hidden|d-none|sr-only|screen-reader-text|hp-field|honeypot|ohnohoney|hp|gui-hide)(\s|$)/.test(cls)) return true;
+    if (/(^|[-_])hp$/.test(cls) || /(?:^|\s)\S+-hp(?:\s|$)/.test(cls)) return true;
+    if (/-left-\[?\d{3,}/.test(cls)) return true;
     if (node.getAttribute?.("aria-hidden") === "true") return true;
     node = node.parentNode as HTMLElement | null;
   }
   return false;
 }
 
-function classify(control: HTMLElement, tag: FormField["tag"], type: string, hint: string): FieldKind {
+function classify(
+  control: HTMLElement,
+  tag: FormField["tag"],
+  type: string,
+  hint: string,
+  hiddenClasses = new Set<string>(),
+): FieldKind {
   if (tag === "input" && type === "hidden") return "hidden";
   if (type === "file") return "file";
   if (/honeypot|ak_hp|_hp_|hp_|leave (this )?(field )?(empty|blank)|laat leeg|niet invullen|trap|_wpcf7_ak|bot[-_]?check/.test(hint)) {
     return "honeypot";
   }
-  if (isHiddenByStyle(control) && tag !== "select") return "honeypot";
+  if (isHiddenByStyle(control, hiddenClasses) && tag !== "select") return "honeypot";
   if (type === "checkbox") {
     return /privacy|akkoord|agree|consent|toestemming|terms|voorwaarden|avg|gdpr|accept|verklaring/.test(hint) ? "consent" : "checkbox";
   }
@@ -402,8 +472,12 @@ function classify(control: HTMLElement, tag: FormField["tag"], type: string, hin
   if (type === "email" || /e-?mail/.test(hint)) return "email";
   if (type === "tel" || /phone|telefoon|telephone|\btel\b|telnr|mobiel|mobile|gsm/.test(hint)) return "phone";
   if (/bedrijf|company|organi[sz]ation|organisatie|firma|onderneming|praktijk/.test(hint)) return "company";
-  if (/first.?name|voornaam|fname|given.?name|firstname/.test(hint)) return "firstName";
-  if (/last.?name|achternaam|surname|lname|family.?name|lastname/.test(hint)) return "lastName";
+  if (/first.?name|voornaam|fname|given.?name|firstname/.test(hint) || /input_\d+\.3$/i.test(control.getAttribute("name") ?? "")) {
+    return "firstName";
+  }
+  if (/last.?name|achternaam|surname|lname|family.?name|lastname/.test(hint) || /input_\d+\.6$/i.test(control.getAttribute("name") ?? "")) {
+    return "lastName";
+  }
   if (/subject|onderwerp|betreft|topic|regarding/.test(hint)) return "subject";
   // Only a few short inputs are the message itself; most "question" labels on inputs are something else.
   if (/^(your-)?(message|bericht|vraag)$|\[(message|bericht)\]$/.test(control.getAttribute("name")?.toLowerCase() ?? "")) {
@@ -420,7 +494,7 @@ function classify(control: HTMLElement, tag: FormField["tag"], type: string, hin
   return "unknown";
 }
 
-function readFields(form: HTMLElement, labels: Map<string, string>): FormField[] {
+function readFields(form: HTMLElement, labels: Map<string, string>, hiddenClasses = new Set<string>()): FormField[] {
   const fields: FormField[] = [];
   for (const control of form.querySelectorAll("input, textarea, select")) {
     const tag = control.tagName.toLowerCase() as FormField["tag"];
@@ -455,15 +529,18 @@ function readFields(form: HTMLElement, labels: Map<string, string>): FormField[]
       /\*\s*$/.test(label);
     let value = control.getAttribute("value") ?? "";
     if (tag === "textarea") value = clean(control.textContent);
+    const maxLength = Number(control.getAttribute("maxlength") ?? "");
     fields.push({
       tag,
       type,
       name,
       label: label || control.getAttribute("placeholder") || name,
-      kind: classify(control, tag, type, hint),
+      kind: classify(control, tag, type, hint, hiddenClasses),
       required,
       value,
       options,
+      maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : null,
+      pattern: control.getAttribute("pattern"),
     });
   }
   return fields;
@@ -508,12 +585,13 @@ function detectPlatform(form: HTMLElement, fields: FormField[]): FoundForm["plat
 /** Reads a page and returns its best contact form, or null when the page has none in its HTML. */
 export function findContactForm(html: string, pageUrl: string): FoundForm | null {
   const root = parse(html, { comment: false });
+  const hiddenClasses = hiddenClassNames(html);
   const labels = labelsById(root);
   let best: { form: HTMLElement; fields: FormField[]; score: number } | null = null;
   for (const form of root.querySelectorAll("form")) {
     let fields: FormField[];
     try {
-      fields = readFields(form, labels);
+      fields = readFields(form, labels, hiddenClasses);
     } catch {
       // One malformed form (a newsletter box, a search bar) must not hide the contact form next to it.
       continue;
@@ -524,21 +602,30 @@ export function findContactForm(html: string, pageUrl: string): FoundForm | null
   if (!best || best.score < 6) return null;
   const { form, fields } = best;
   const actionAttr = form.getAttribute("action");
-  const action = actionAttr && !actionAttr.startsWith("javascript") ? new URL(actionAttr, pageUrl).href : pageUrl;
-  const method = (form.getAttribute("method") ?? "get").toUpperCase() === "POST" ? "POST" : "GET";
+  const actionUrl = actionAttr && !actionAttr.startsWith("javascript") ? new URL(actionAttr, pageUrl) : new URL(pageUrl);
+  actionUrl.hash = "";
+  const action = actionUrl.href;
+  const methodAttr = form.getAttribute("method");
+  // A contact form that omits method is almost always posted by the page script. The HTML default GET would put the message in the URL and leave the form unsent.
+  const method =
+    !methodAttr && fields.some((field) => field.kind === "message")
+      ? "POST"
+      : (methodAttr ?? "get").toUpperCase() === "POST"
+        ? "POST"
+        : "GET";
   const antiSpam = fields.find(
     (field) => !["hidden", "honeypot", "message"].includes(field.kind) && field.tag === "input" && ANTI_SPAM_RE.test(field.label),
   );
   const captchaMatch =
     form.outerHTML.match(CAPTCHA_RE) ??
-    (/recaptcha|hcaptcha|turnstile/i.test(html) ? html.match(CAPTCHA_RE) : null) ??
+    html.match(CAPTCHA_RE) ??
     (antiSpam ? [`anti-spam question “${antiSpam.label.slice(0, 80)}”`] : null);
   const button = form.querySelector("button[name], input[type=submit][name]");
   const platform = detectPlatform(form, fields);
   return {
     pageUrl,
     action,
-    method: method === "GET" && platform === "generic" ? "GET" : "POST",
+    method: platform !== "generic" || method === "POST" ? "POST" : "GET",
     enctype: form.getAttribute("enctype") ?? "application/x-www-form-urlencoded",
     platform,
     captcha: captchaMatch ? captchaMatch[0] : null,
@@ -710,7 +797,12 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
         } else if (field.tag === "select") {
           value = field.required ? (optionForCompany(field, companyName) ?? pickOption(field, [])) : null;
         } else if (field.required) {
-          value = field.type === "number" ? "1" : field.type === "date" ? new Date().toISOString().slice(0, 10) : "-";
+          value =
+            field.type === "number"
+              ? "1"
+              : field.type === "date"
+                ? new Date().toISOString().slice(0, 10)
+                : (sender.additional ?? "").trim() || "Zie het bericht";
         }
     }
     if (field.type === "radio") {
@@ -719,6 +811,17 @@ export function fillForm(form: FoundForm, sender: SenderDetails, companyName: st
       value = field.value;
     }
     if (value === null) continue;
+    if (field.kind === "phone" && field.pattern) {
+      try {
+        if (!new RegExp(`^(?:${field.pattern})$`).test(value)) {
+          const digits = value.replace(/[^\d+]/g, "");
+          if (new RegExp(`^(?:${field.pattern})$`).test(digits)) value = digits;
+        }
+      } catch {
+        // An invalid pattern on the page is ignored.
+      }
+    }
+    if (field.maxLength && value.length > field.maxLength) value = value.slice(0, field.maxLength);
     if (field.required && value.trim() === "" && field.kind !== "hidden" && field.kind !== "honeypot") {
       missing.push(field.label || field.name);
     }
@@ -742,7 +845,29 @@ const CF7_STATUS: Record<string, string> = {
   aborted: "The site stopped the message before sending it (Contact Form 7 “aborted”).",
 };
 
-function readResult(page: Page, formUrl: string, platform: FoundForm["platform"]): { status: SendStatus; detail: string } {
+function visibleText(html: string) {
+  return clean(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " "),
+  );
+}
+
+/** A phrase already present on the contact page before submit is page wording, not the site's answer. */
+function freshMatch(pattern: RegExp, after: string, before: string) {
+  const match = after.match(pattern);
+  if (!match) return null;
+  if (before.toLowerCase().includes(match[0].toLowerCase())) return null;
+  return match;
+}
+
+function readResult(
+  page: Page,
+  formUrl: string,
+  platform: FoundForm["platform"],
+  beforeHtml = "",
+): { status: SendStatus; detail: string } {
   const body = page.html;
   if (platform === "odoo") {
     const odoo = readOdooResult(body);
@@ -752,8 +877,23 @@ function readResult(page: Page, formUrl: string, platform: FoundForm["platform"]
     try {
       const json = JSON.parse(body) as Record<string, unknown>;
       const status = String(json.status ?? "");
-      const message = clean(String(json.message ?? (json.data as Record<string, unknown> | undefined)?.message ?? ""));
-      if (status === "mail_sent" || json.success === true) return { status: "sent", detail: message || "The site confirmed the message." };
+      const data = json.data as Record<string, unknown> | undefined;
+      const message = clean(
+        String(json.message ?? json.fout ?? data?.message ?? data?.confirmation ?? ""),
+      );
+      if (
+        status === "mail_sent" ||
+        json.success === true ||
+        json.ok === true ||
+        json.X_WINTER_SUCCESS === true ||
+        json.X_OCTOBER_SUCCESS === true
+      ) {
+        return { status: "sent", detail: message || "The site confirmed the message." };
+      }
+      if (json.X_WINTER_ERROR_FIELDS || json.X_OCTOBER_ERROR_FIELDS) {
+        const fields = json.X_WINTER_ERROR_FIELDS ?? json.X_OCTOBER_ERROR_FIELDS;
+        return { status: "failed", detail: `The site refused some fields: ${clean(JSON.stringify(fields)).slice(0, 200)}` };
+      }
       if (CF7_STATUS[status]) return { status: "failed", detail: CF7_STATUS[status] };
       if (status === "validation_failed" && Array.isArray(json.invalid_fields)) {
         const fields = (json.invalid_fields as { field?: string; message?: string }[])
@@ -762,25 +902,32 @@ function readResult(page: Page, formUrl: string, platform: FoundForm["platform"]
         return { status: "failed", detail: `The site refused some fields: ${fields || message}` };
       }
       if (status) return { status: "failed", detail: `${status.replace(/_/g, " ")}${message ? `: ${message}` : ""}` };
-      if (json.success === false) return { status: "failed", detail: message || "The site rejected the message." };
+      if (json.success === false || json.ok === false) return { status: "failed", detail: message || "The site rejected the message." };
     } catch {
       // Not JSON after all: read it as HTML below.
     }
   }
-  const text = clean(body.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " "));
+  const text = visibleText(body);
+  const before = visibleText(beforeHtml);
   if (page.status >= 400) {
     const said = text.slice(0, 160);
     return { status: "failed", detail: `The site answered HTTP ${page.status}${said ? `: “${said}”` : "."}` };
   }
-  const success = body.match(SUCCESS_RE);
-  const error = body.match(ERROR_RE);
-  if (success && !error) return { status: "sent", detail: `Confirmation on the page: “${success[0]}”.` };
+  const success = freshMatch(SUCCESS_RE, text, before) ?? freshMatch(SUCCESS_RE, body, beforeHtml);
+  const error = freshMatch(ERROR_RE, text, before);
+  const errorMarkup = freshMatch(ERROR_MARKUP_RE, body, beforeHtml);
+  if (success && !error && !errorMarkup) return { status: "sent", detail: `Confirmation on the page: “${success[0]}”.` };
   if (page.url !== formUrl && /thank|bedankt|dank|success|verzonden|verstuurd/i.test(page.url)) {
     return { status: "sent", detail: `Redirected to a confirmation page: ${page.url}` };
   }
-  if (error && !success) {
-    const at = text.search(ERROR_RE);
-    return { status: "failed", detail: `The site rejected the form: “${text.slice(Math.max(0, at - 40), at + 120).trim()}”` };
+  if ((error || errorMarkup) && !success) {
+    const at = Math.max(0, text.search(ERROR_RE));
+    const snippet = error ? text.slice(Math.max(0, at - 40), at + 120).trim() : errorMarkup![0];
+    return { status: "failed", detail: `The site rejected the form: “${snippet}”` };
+  }
+  // A successful post that removes the form, with no new error, is the confirmation many sites use.
+  if (beforeHtml && /<textarea\b/i.test(beforeHtml) && !/<textarea\b/i.test(body) && !error && !errorMarkup) {
+    return { status: "sent", detail: "The site replaced the contact form after the message was submitted." };
   }
   return { status: "unconfirmed", detail: "The form was submitted, but the site showed no clear confirmation." };
 }
@@ -817,19 +964,143 @@ function encode(values: [string, string][], multipart: boolean) {
   return new URLSearchParams(values);
 }
 
-async function submit(form: FoundForm, values: [string, string][], cookies: string): Promise<Page> {
+type SubmitContext = {
+  html: string;
+  loadedAt: number;
+  scripts: string;
+};
+
+function valuesObject(values: [string, string][], form: FoundForm) {
+  const data: Record<string, string | boolean | number> = {};
+  for (const [key, value] of values) data[key] = value;
+  for (const field of form.fields) {
+    if (field.kind === "honeypot" && !(field.name in data)) data[field.name] = "";
+    if (field.kind === "consent" && field.name in data) data[field.name] = true;
+  }
+  return data;
+}
+
+function postsJson(scripts: string, action: string) {
+  const path = new URL(action).pathname;
+  if (!path || path === "/") return false;
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`fetch\\(\\s*['"\`]${escaped}['"\`][\\s\\S]{0,500}(application/json|JSON\\.stringify)`, "i").test(scripts);
+}
+
+/** When the HTML form has no usable action, the page script usually names the real submit URL. */
+function discoverSubmitUrl(scripts: string, pageUrl: string, form: FoundForm) {
+  const page = new URL(pageUrl);
+  const actionPath = new URL(form.action).pathname.replace(/\/$/, "") || "/";
+  const pagePath = page.pathname.replace(/\/$/, "") || "/";
+  const htmlActionMissing = actionPath === pagePath;
+  if (!htmlActionMissing && !/preventdefault:submit|on:submit=/i.test(scripts)) return null;
+  const found: string[] = [];
+  for (const match of scripts.matchAll(/(?:fetch|axios\.post|\$\.post)\(\s*['"`]([^'"`]+)['"`]/gi)) {
+    try {
+      const url = new URL(match[1], pageUrl);
+      if (!/^https?:$/.test(url.protocol) || !sameSite(page, url)) continue;
+      if (!/(contact|mail|form|lead|enquiry|inquiry)/i.test(url.pathname)) continue;
+      found.push(url.href);
+    } catch {
+      // Skip a script string that is not a URL.
+    }
+  }
+  return found[0] ?? null;
+}
+
+function the7Endpoint(html: string, pageUrl: string) {
+  const base = html.match(/"baseUrl"\s*:\s*"([^"]+)"/)?.[1];
+  const sendMail = html.match(/"sendMail"\s*:\s*"([^"]+)"/)?.[1];
+  if (!base || !sendMail || !/dt-contact-form/.test(html)) return null;
+  const captcha = html.match(/"captchaSiteKey"\s*:\s*"([^"]*)"/)?.[1] ?? "";
+  const root = base.replace(/\/$/, "");
+  const path = sendMail.startsWith("/") ? sendMail : `/${sendMail}`;
+  return { url: `${root}${path}`, captcha, pageUrl };
+}
+
+function clubsiteTokenRequest(html: string, pageUrl: string) {
+  const match = html.match(
+    /\$\.post\(\s*['"]([^'"]*ajax\.formulier_callback\.php)['"]\s*,\s*\{\s*callback:\s*['"]token['"]\s*,\s*form:\s*['"](\d+)['"]/,
+  );
+  if (!match) return null;
+  try {
+    return { url: new URL(match[1], pageUrl).href, form: match[2] };
+  } catch {
+    return null;
+  }
+}
+
+async function submit(form: FoundForm, values: [string, string][], cookies: string, context: SubmitContext): Promise<Page> {
   const origin = new URL(form.pageUrl).origin;
   const headers = { referer: form.pageUrl, origin };
+  const handler = values.find(([key]) => key === "_handler")?.[1];
+  if (handler) {
+    Object.assign(headers, {
+      "x-requested-with": "XMLHttpRequest",
+      "x-october-request-handler": handler,
+      "x-winter-request-handler": handler,
+    });
+  }
+  const the7 = the7Endpoint(context.html, form.pageUrl);
+  if (the7 && !the7.captcha) {
+    const fields: [string, string][] = [
+      ["widget_id", values.find(([key]) => key === "widget_id")?.[1] ?? ""],
+      ["send_message", values.find(([key]) => key === "send_message")?.[1] ?? ""],
+      ["security_token", values.find(([key]) => key === "security_token")?.[1] ?? ""],
+      ["gcaptcha_token", "true"],
+    ];
+    for (const field of form.fields) {
+      if (["hidden", "honeypot"].includes(field.kind)) continue;
+      const value = values.find(([key]) => key === field.name)?.[1];
+      if (value !== undefined) fields.push([`fields[${field.name}]`, value]);
+    }
+    return request(the7.url, {
+      method: "POST",
+      body: encode(fields, false),
+      headers: { ...headers, accept: "application/json", "x-requested-with": "XMLHttpRequest" },
+      cookies,
+    });
+  }
+  if (postsJson(context.scripts, form.action)) {
+    const payload = valuesObject(values, form);
+    if (/invultijd/i.test(context.scripts)) payload.invultijd = Math.max(3200, Date.now() - context.loadedAt);
+    if (/formLoadTime/i.test(context.scripts)) payload.formLoadTime = context.loadedAt;
+    if (/herkomst/i.test(context.scripts) && payload.herkomst === undefined) payload.herkomst = form.pageUrl;
+    const wait = /invultijd|binnen 3 seconden|formLoadTime/i.test(context.scripts) ? 3200 - (Date.now() - context.loadedAt) : 0;
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    return request(form.action, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: { ...headers, "content-type": "application/json", accept: "application/json" },
+      cookies,
+    });
+  }
+  if (form.platform === "wpforms") {
+    const now = Math.floor(Date.now() / 1000);
+    const ajax = [...values, ["action", "wpforms_submit"], ["start_timestamp", String(now - 8)], ["end_timestamp", String(now)]] as [
+      string,
+      string,
+    ][];
+    const rest = await request(`${origin}/wp-admin/admin-ajax.php`, {
+      method: "POST",
+      body: encode(ajax, true),
+      headers: { ...headers, accept: "application/json", "x-requested-with": "XMLHttpRequest" },
+      cookies,
+    }).catch(() => null);
+    if (rest && rest.html.trimStart().startsWith("{")) return rest;
+  }
   if (form.platform === "contact-form-7") {
     const id = values.find(([key]) => key === "_wpcf7")?.[1];
     if (id) {
-      const rest = await request(`${origin}/wp-json/contact-form-7/v1/contact-forms/${id}/feedback`, {
-        method: "POST",
-        body: encode(values, true),
-        headers: { ...headers, accept: "application/json" },
-        cookies,
-      }).catch(() => null);
-      if (rest && rest.status < 400 && rest.html.trimStart().startsWith("{")) return rest;
+      for (const root of [`${origin}/wp-json`, `${origin}/index.php/wp-json`]) {
+        const rest = await request(`${root}/contact-form-7/v1/contact-forms/${id}/feedback`, {
+          method: "POST",
+          body: encode(values, true),
+          headers: { ...headers, accept: "application/json" },
+          cookies,
+        }).catch(() => null);
+        if (rest && rest.status < 400 && rest.html.trimStart().startsWith("{")) return rest;
+      }
     }
   }
   if (form.platform === "elementor") {
@@ -863,6 +1134,58 @@ async function submit(form: FoundForm, values: [string, string][], cookies: stri
     headers,
     cookies,
   });
+}
+
+async function submitWithRetry(form: FoundForm, values: [string, string][], cookies: string, context: SubmitContext) {
+  try {
+    return await submit(form, values, cookies, context);
+  } catch (error) {
+    const text = error instanceof Error ? `${error.name} ${error.message}` : "";
+    if (!TRANSIENT.test(text)) throw error;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return submit(form, values, cookies, context);
+}
+
+/** Same-origin scripts can hide a CAPTCHA or the real JSON submit URL that the HTML form does not show. */
+async function loadPageScripts(html: string, pageUrl: string) {
+  const base = new URL(pageUrl);
+  const texts = [html];
+  const srcs = [
+    ...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi),
+    ...html.matchAll(/\bon:submit=["']([^"'#]+\.js)/gi),
+  ].map((match) => match[1]);
+  const ranked = srcs
+    .map((src, index) => {
+      try {
+        const url = new URL(src, pageUrl);
+        const path = url.pathname;
+        const prefer = /contact|form|layout|site\.js|main-app|app\/|chunk|build\/q-|dt-contact|mailer/i.test(path) ? 0 : 1;
+        const skip = /jquery|gtag|analytics|fontawesome|cookie|pixel|hotjar|facebook|wp-emoji|migrate|recaptcha\/api/i.test(path);
+        return { url, index, prefer, skip };
+      } catch {
+        return null;
+      }
+    })
+    .filter((item): item is { url: URL; index: number; prefer: number; skip: boolean } => Boolean(item))
+    .filter((item) => /^https?:$/.test(item.url.protocol) && sameSite(base, item.url) && !item.skip)
+    .sort((left, right) => left.prefer - right.prefer || left.index - right.index);
+  let loaded = 0;
+  const seen = new Set<string>();
+  for (const item of ranked) {
+    if (loaded >= 14) break;
+    const key = item.url.href.split("?")[0];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const script = await request(item.url.href, { timeout: 6_000 });
+      texts.push(script.html.slice(0, 400_000));
+      loaded += 1;
+    } catch {
+      // A missing script does not stop the form submit.
+    }
+  }
+  return texts.join("\n");
 }
 
 function sameSite(left: URL, right: URL) {
@@ -907,7 +1230,7 @@ function contactTargets(html: string, pageUrl: string) {
     if (seen.has(key)) continue;
     seen.add(key);
     targets.push(href);
-    if (targets.length === 4) break;
+    if (targets.length === 8) break;
   }
   // One-page sites keep the form on the home page.
   const home = `${base.origin}/`;
@@ -925,22 +1248,75 @@ function safeForm(page: Page) {
 
 const TRANSIENT = /timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
 
-/** One retry for network hiccups and busy servers (HTTP 429, 502, 503, 504). */
+/** Retries for network hiccups and busy servers (HTTP 429, 502, 503, 504). */
 async function requestWithRetry(url: string, cookies: string) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const page = await request(url, { timeout: attempt === 0 ? TIMEOUT_MS : 25_000, cookies });
+      if (![429, 502, 503, 504].includes(page.status) || attempt === 2) return page;
+    } catch (error) {
+      lastError = error;
+      const text = error instanceof Error ? `${error.name} ${error.message} ${String((error as { cause?: { code?: string } }).cause?.code ?? "")}` : "";
+      if (!TRANSIENT.test(text) || attempt === 2) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+  }
+  throw lastError instanceof Error ? lastError : new Error("The site did not answer in time.");
+}
+
+function hostAlternates(url: string) {
+  const parsed = new URL(url);
+  const hosts = new Set<string>();
+  if (parsed.hostname.startsWith("www.")) hosts.add(parsed.hostname.slice(4));
+  else hosts.add(`www.${parsed.hostname}`);
+  return [...hosts].map((host) => {
+    const next = new URL(url);
+    next.hostname = host;
+    return next.href;
+  });
+}
+
+async function cnameAlternate(url: string) {
   try {
-    const page = await request(url, { cookies });
-    if (![429, 502, 503, 504].includes(page.status)) return page;
+    const parsed = new URL(url);
+    const names = await resolveCname(parsed.hostname);
+    const host = names[0];
+    if (!host || host === parsed.hostname) return null;
+    const next = new URL(url);
+    next.hostname = host.replace(/\.$/, "");
+    assertWebUrl(next.href);
+    return next.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Loads the given URL, then the www/non-www host or the certificate host when the first address cannot be opened. */
+async function resolveContactPageWithFallback(url: string) {
+  try {
+    return await resolveContactPage(url);
   } catch (error) {
     const text = error instanceof Error ? `${error.name} ${error.message} ${String((error as { cause?: { code?: string } }).cause?.code ?? "")}` : "";
-    if (!TRANSIENT.test(text)) throw error;
+    if (!/CERT|SSL|TLS|ENOTFOUND|EAI_AGAIN|ALTNAME/i.test(text)) throw error;
+    const candidates = [...hostAlternates(url)];
+    const cname = await cnameAlternate(url);
+    if (cname) candidates.push(cname);
+    let last = error;
+    for (const candidate of candidates) {
+      try {
+        return await resolveContactPage(candidate);
+      } catch (next) {
+        last = next;
+      }
+    }
+    throw last;
   }
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  return request(url, { timeout: 20_000, cookies });
 }
 
 /** Loads a page and finds its form, first clicking "Save" on a cookie wall when the page shows one instead. */
 async function loadWithForm(url: string, cookies: string, first: boolean) {
-  let page = first ? await requestWithRetry(url, cookies) : await request(url, { timeout: 8_000, cookies });
+  let page = first ? await requestWithRetry(url, cookies) : await request(url, { timeout: 12_000, cookies });
   let form = page.status < 400 ? safeForm(page) : null;
   if (!form) {
     const passed = await passCookieWall(page, url, first ? undefined : 8_000);
@@ -971,7 +1347,7 @@ async function resolveContactPage(url: string) {
 
 /** Loads a contact page and returns its form without sending anything. */
 export async function inspectContactPage(url: string) {
-  const { page, form } = await resolveContactPage(url);
+  const { page, form } = await resolveContactPageWithFallback(url);
   if (!form && page.status >= 400) return { page, form: null, error: `The contact page answered HTTP ${page.status}.` };
   return { page, form, error: form ? null : "No contact form was found on the website." };
 }
@@ -990,26 +1366,69 @@ export async function sendContactMessage(url: string, sender: SenderDetails, com
   const problems = validateSender(sender);
   if (problems.length) return { ...base, detail: `Your message template needs ${problems.join(", ")}.` };
   try {
+    const loadedAt = Date.now();
     const { page, form, error } = await inspectContactPage(url);
     base.formUrl = page.url;
     base.httpStatus = page.status;
     if (!form) return { ...base, detail: error ?? "No contact form was found on the website." };
     base.platform = form.platform;
-    const { values, filled, missing } = fillForm(form, sender, companyName);
-    base.filled = filled;
-    if (form.captcha) {
-      return { ...base, detail: `The form is protected by a CAPTCHA (${form.captcha}). Send this message by hand.` };
+    const filledForm = fillForm(form, sender, companyName);
+    const values = filledForm.values;
+    base.filled = filledForm.filled;
+    const scripts = form.captcha ? page.html : await loadPageScripts(page.html, page.url);
+    const the7 = the7Endpoint(page.html, page.url);
+    const scriptCaptcha = form.captcha ?? (the7?.captcha ? "captcha" : null) ?? scripts.match(SCRIPT_CAPTCHA_RE)?.[0] ?? null;
+    if (scriptCaptcha) {
+      return { ...base, detail: `The form is protected by a CAPTCHA (${scriptCaptcha}). Send this message by hand.` };
     }
-    if (missing.length) {
+    if (filledForm.missing.length) {
       return {
         ...base,
         detail:
-          `This form requires fields your message details leave empty: ${missing.join(", ")}. ` +
+          `This form requires fields your message details leave empty: ${filledForm.missing.join(", ")}. ` +
           "Fill them in under Message details (address, postcode, city…) and resend.",
       };
     }
-    const response = await submit(form, values, page.cookies);
-    const result = readResult(response, page.url, form.platform);
+    const discovered = discoverSubmitUrl(`${page.html}\n${scripts}`, page.url, form);
+    if (discovered) form.action = discovered;
+    const uniqueIndex = values.findIndex(([key]) => key === "gform_unique_id");
+    if (uniqueIndex >= 0 && !values[uniqueIndex][1]) {
+      values[uniqueIndex] = ["gform_unique_id", Math.random().toString(16).slice(2, 15)];
+    }
+    const token = clubsiteTokenRequest(page.html, page.url);
+    if (token) {
+      const answer = await request(token.url, {
+        method: "POST",
+        body: encode(
+          [
+            ["callback", "token"],
+            ["form", token.form],
+          ],
+          false,
+        ),
+        headers: { referer: page.url, origin: new URL(page.url).origin, "x-requested-with": "XMLHttpRequest" },
+        cookies: page.cookies,
+      });
+      const stamp = answer.html.trim();
+      if (!stamp || stamp.length > 200) {
+        return { ...base, detail: "The site asked for a JavaScript form token that could not be read. Send this message by hand." };
+      }
+      values.push(["ts", stamp]);
+    }
+    let cookies = page.cookies;
+    let response = await submitWithRetry(form, values, cookies, { html: page.html, loadedAt, scripts });
+    if (
+      findConsentAction(response.html, response.url) &&
+      /<textarea\b/i.test(response.html) &&
+      !SUCCESS_RE.test(visibleText(response.html))
+    ) {
+      const passed = await passCookieWall(response, form.pageUrl);
+      if (passed) {
+        cookies = passed.cookies;
+        response = await submitWithRetry(form, values, cookies, { html: page.html, loadedAt, scripts });
+      }
+    }
+    const result = readResult(response, page.url, form.platform, page.html);
     return { ...base, ...result, httpStatus: response.status };
   } catch (error) {
     return { ...base, detail: networkProblem(error) };
