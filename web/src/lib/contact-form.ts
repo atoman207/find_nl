@@ -540,7 +540,7 @@ function readFields(form: HTMLElement, labels: Map<string, string>, hiddenClasse
       value,
       options,
       maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : null,
-      pattern: control.getAttribute("pattern"),
+      pattern: control.getAttribute("pattern") ?? null,
     });
   }
   return fields;
