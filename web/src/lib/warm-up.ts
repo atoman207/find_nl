@@ -8,6 +8,8 @@ import { DEFAULT_PAGE_SIZE, parseCompanyQuery } from "@/lib/format";
  */
 export function warmUp() {
   if (!process.env.SUPABASE_DB_PASSWORD) return;
+  // Each Vercel instance used to open several pooler clients on startup. Session mode only allows 15.
+  if (process.env.VERCEL) return;
   const pool = getPool();
   const connections = Math.min(6, pool.options.max ?? 6);
   Promise.all(Array.from({ length: connections }, () => pool.query("select 1")))
