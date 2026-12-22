@@ -4,3 +4,4 @@ export async function register() {
   const { warmUp } = await import("@/lib/warm-up");
   warmUp();
 }
+
